@@ -23,8 +23,9 @@ final class ImageCanvasView: NSView {
                 pixelMoveUndoHistory.removeAll()
                 selectionManager.clearSelection()
                 dragOperation = nil
-                floatingPixelMove = nil
             }
+            pixelMoveUndoHistory.enforceMemoryLimit()
+            updateUndoManagerLimit()
             needsDisplay = true
         }
     }
@@ -48,7 +49,9 @@ final class ImageCanvasView: NSView {
         memoryLimitInBytes: PixelMoveUndoHistory.defaultMemoryLimitInBytes
     )
     private var dragOperation: DragOperation?
-    private var floatingPixelMove: PixelMoveSession?
+    private var floatingPixelMove: PixelMoveSession? {
+        editableImage?.floatingPixelMove
+    }
 
     private var displayGeometry: ImageDisplayGeometry? {
         guard image != nil, let imagePixelSize else {
@@ -176,13 +179,12 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        if let floatingPixelMove {
-            guard editableImage?.compositePixelMove(floatingPixelMove) == true else {
+        if floatingPixelMove != nil {
+            guard editableImage?.commitFloatingPixelMove() == true else {
                 return
             }
             pixelMoveUndoHistory.enforceMemoryLimit()
             updateUndoManagerLimit()
-            self.floatingPixelMove = nil
             needsDisplay = true
         }
 
@@ -242,7 +244,7 @@ final class ImageCanvasView: NSView {
         }
 
         if case let .movePixels(_, _, session, _) = dragOperation {
-            floatingPixelMove = session
+            editableImage?.setFloatingPixelMove(session)
             needsDisplay = true
         }
 
@@ -382,7 +384,6 @@ final class ImageCanvasView: NSView {
 
             target.pixelMoveUndoHistory.didUndo()
             let selectionForRedo = target.selectionManager.selection
-            target.floatingPixelMove = nil
             target.selectionManager.restoreSelection(originalSelection)
             target.dragOperation = nil
             target.needsDisplay = true
@@ -410,7 +411,6 @@ final class ImageCanvasView: NSView {
             }
 
             target.pixelMoveUndoHistory.didRedo()
-            target.floatingPixelMove = session.hasBeenCommitted ? nil : session
             target.selectionManager.restoreSelection(selection)
             target.dragOperation = nil
             target.needsDisplay = true

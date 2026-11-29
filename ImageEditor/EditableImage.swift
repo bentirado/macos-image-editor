@@ -161,6 +161,7 @@ final class PixelMoveUndoHistory {
 final class EditableImage {
     private(set) var bitmap: NSBitmapImageRep
     private var imageWrapper: NSImage
+    private(set) var floatingPixelMove: PixelMoveSession?
 
     var pixelSize: CGSize {
         CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
@@ -178,6 +179,45 @@ final class EditableImage {
     /// Creates an image wrapper that displays the current editable bitmap.
     var nsImage: NSImage {
         imageWrapper
+    }
+
+    /// Keeps the current pixel move floating so it can be redrawn and repositioned.
+    func setFloatingPixelMove(_ session: PixelMoveSession?) {
+        floatingPixelMove = session
+    }
+
+    /// Composites the current floating selection into the bitmap, if one exists.
+    @discardableResult
+    func commitFloatingPixelMove() -> Bool {
+        guard let floatingPixelMove else {
+            return true
+        }
+        guard compositePixelMove(floatingPixelMove) else {
+            return false
+        }
+        self.floatingPixelMove = nil
+        return true
+    }
+
+    /// Creates a temporary bitmap that includes a floating selection without committing it.
+    func makeExportBitmap() -> NSBitmapImageRep? {
+        guard var exportBitmap = Self.copyBitmap(bitmap) else {
+            return nil
+        }
+        guard let floatingPixelMove else {
+            return exportBitmap
+        }
+
+        if !exportBitmap.hasAlpha {
+            guard let alphaBitmap = Self.bitmapWithAlpha(exportBitmap) else {
+                return nil
+            }
+            exportBitmap = alphaBitmap
+        }
+        guard Self.drawPixelRegion(floatingPixelMove, into: exportBitmap) else {
+            return nil
+        }
+        return exportBitmap
     }
 
     /// Extracts selected pixels into a lightweight drag session.
@@ -274,7 +314,7 @@ final class EditableImage {
             session.destinationBeforeComposite = destinationSnapshot
         }
 
-        return drawPixelRegion(session, into: bitmap)
+        return Self.drawPixelRegion(session, into: bitmap)
     }
 
     /// Clears the original region once the floating selection begins moving.
@@ -320,6 +360,7 @@ final class EditableImage {
             return false
         }
         session.markSourceAsRestored()
+        floatingPixelMove = nil
         return true
     }
 
@@ -333,12 +374,17 @@ final class EditableImage {
             return false
         }
         guard let destinationSnapshot = session.destinationBeforeComposite else {
+            floatingPixelMove = session
             return true
         }
         guard restorePixelRegion(destinationSnapshot, at: session.destinationRectangle) else {
             return false
         }
-        return drawPixelRegion(session, into: bitmap)
+        guard Self.drawPixelRegion(session, into: bitmap) else {
+            return false
+        }
+        floatingPixelMove = nil
+        return true
     }
 
     private func restorePixelRegion(_ region: NSBitmapImageRep, at rectangle: PixelRectangle) -> Bool {
@@ -372,7 +418,7 @@ final class EditableImage {
         )
     }
 
-    private func drawPixelRegion(_ session: PixelMoveSession, into bitmap: NSBitmapImageRep) -> Bool {
+    private static func drawPixelRegion(_ session: PixelMoveSession, into bitmap: NSBitmapImageRep) -> Bool {
         guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
             return false
         }
@@ -667,6 +713,27 @@ final class EditableImage {
         }
 
         return true
+    }
+
+    private static func copyBitmap(_ source: NSBitmapImageRep) -> NSBitmapImageRep? {
+        guard let copy = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: source.pixelsWide,
+            pixelsHigh: source.pixelsHigh,
+            bitsPerSample: source.bitsPerSample,
+            samplesPerPixel: source.samplesPerPixel,
+            hasAlpha: source.hasAlpha,
+            isPlanar: source.isPlanar,
+            colorSpaceName: source.colorSpaceName,
+            bitmapFormat: source.bitmapFormat,
+            bytesPerRow: source.bytesPerRow,
+            bitsPerPixel: source.bitsPerPixel
+        ),
+        Self.copyPixelData(from: source, to: copy) else {
+            return nil
+        }
+        copy.size = source.size
+        return copy
     }
 
     /// Converts an opaque bitmap into an RGBA representation using AppKit's drawing pipeline.

@@ -254,6 +254,42 @@ final class EditableImageTests: XCTestCase {
         XCTAssertEqual(history.undoCursor, 1)
     }
 
+    /// Verifies that save preparation commits a floating selection into the editable bitmap.
+    func testCommitFloatingPixelMoveAppliesPendingPixels() throws {
+        let (document, sourceBitmap) = try makeDocumentBitmap(width: 3, height: 1, hasAlpha: true)
+        sourceBitmap.setColor(NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1)))
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: 2, byY: 0)
+        XCTAssertTrue(editableImage.removePixelMoveSource(session))
+        editableImage.setFloatingPixelMove(session)
+
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+
+        XCTAssertNil(editableImage.floatingPixelMove)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+    }
+
+    /// Verifies that export preparation includes floating pixels without changing edit state.
+    func testMakeExportBitmapIncludesFloatingPixelsWithoutCommittingThem() throws {
+        let (document, sourceBitmap) = try makeDocumentBitmap(width: 3, height: 1, hasAlpha: true)
+        sourceBitmap.setColor(NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1)))
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: 2, byY: 0)
+        XCTAssertTrue(editableImage.removePixelMoveSource(session))
+        editableImage.setFloatingPixelMove(session)
+
+        let exportBitmap = try XCTUnwrap(editableImage.makeExportBitmap())
+
+        XCTAssertTrue(editableImage.floatingPixelMove === session)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(exportBitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+    }
+
     private func makeDocumentBitmap(
         width: Int,
         height: Int,
