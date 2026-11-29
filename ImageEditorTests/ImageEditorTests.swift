@@ -637,6 +637,47 @@ final class EditableImageTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(sourceBitmap.colorAt(x: 0, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
     }
 
+    /// Verifies that drag updates only change session geometry until the move is committed.
+    func testPixelMoveSessionDefersBitmapMutationUntilCommit() throws {
+        let (document, sourceBitmap) = try makeDocumentBitmap(width: 3, height: 1, hasAlpha: true)
+        sourceBitmap.setColor(NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1)))
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+
+        XCTAssertEqual(session.setOffset(byX: 2, byY: 0), PixelOffset(x: 2, y: 0))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).alphaComponent, 0)
+
+        XCTAssertTrue(editableImage.commitPixelMove(session))
+
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+    }
+
+    /// Verifies that a floating selection can be repositioned repeatedly without erasing its source.
+    func testFloatingPixelMoveCompositesOnlyAtCurrentOffsetAndPreservesSource() throws {
+        let (document, sourceBitmap) = try makeDocumentBitmap(width: 4, height: 1, hasAlpha: true)
+        let red = NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1)
+        let blue = NSColor(calibratedRed: 0, green: 0, blue: 1, alpha: 1)
+        sourceBitmap.setColor(red, atX: 0, y: 0)
+        sourceBitmap.setColor(blue, atX: 2, y: 0)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1)))
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+
+        session.setOffset(byX: 2, byY: 0)
+        XCTAssertTrue(editableImage.removePixelMoveSource(session))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        session.setOffset(byX: 3, byY: 0)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.blueComponent, 1)
+        XCTAssertTrue(editableImage.compositePixelMove(session))
+
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.blueComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 3, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+    }
+
     private func makeDocumentBitmap(
         width: Int,
         height: Int,

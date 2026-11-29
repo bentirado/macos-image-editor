@@ -1,7 +1,7 @@
 import AppKit
 
-/// Draws the image and selection boundary and translates pointer input into
-/// image-space selection geometry.
+/// Draws the editable image and selection boundary and routes pointer input to
+/// the active boundary or pixel-movement tool.
 final class ImageCanvasView: NSView {
     
     var image: NSImage? {
@@ -15,16 +15,35 @@ final class ImageCanvasView: NSView {
             needsDisplay = true
         }
     }
+
+    var editableImage: EditableImage? {
+        didSet {
+            if oldValue !== editableImage {
+                selectionManager.clearSelection()
+                dragOperation = nil
+                floatingPixelMove = nil
+            }
+            needsDisplay = true
+        }
+    }
+    var tool: CanvasTool = .selection
     
     private let selectionManager = SelectionManager()
     private enum DragOperation {
         case create(startPoint: CGPoint)
         case move(startPoint: CGPoint, selectionOrigin: CGPoint)
         case resize(corner: SelectionCorner, startPoint: CGPoint, originalSelection: Selection)
+        case movePixels(
+            startPoint: CGPoint,
+            selection: Selection,
+            session: PixelMoveSession,
+            startingOffset: PixelOffset
+        )
     }
 
     private let resizeHandleSize: CGFloat = 8
     private var dragOperation: DragOperation?
+    private var floatingPixelMove: PixelMoveSession?
 
     private var displayGeometry: ImageDisplayGeometry? {
         guard image != nil, let imagePixelSize else {
@@ -45,7 +64,7 @@ final class ImageCanvasView: NSView {
         NSColor.controlBackgroundColor.setFill()
         dirtyRect.fill()
         
-        if let image,
+        if let imageToDraw = editableImage?.nsImage ?? image,
            let geometry = displayGeometry {
             
             let imageRect = NSRect(
@@ -55,12 +74,20 @@ final class ImageCanvasView: NSView {
                 height: geometry.height
             )
             
-            image.draw(
+            imageToDraw.draw(
                 in: imageRect,
                 from: .zero,
                 operation: .sourceOver,
                 fraction: 1.0
             )
+        }
+
+        if let geometry = displayGeometry {
+            if case let .movePixels(_, _, session, _) = dragOperation {
+                drawPixelMovePreview(session, using: geometry)
+            } else if let floatingPixelMove {
+                drawPixelMovePreview(floatingPixelMove, using: geometry)
+            }
         }
         
         guard let selection = selectionManager.selection else {
@@ -89,19 +116,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        let topLeft = geometry.canvasPoint(fromImagePoint: CGPoint(x: selection.x, y: selection.y))
-        let bottomRight = geometry.canvasPoint(
-            fromImagePoint: CGPoint(
-                x: selection.x + selection.geometry.width,
-                y: selection.y + selection.geometry.height
-            )
-        )
-        let rect = NSRect(
-            x: topLeft.x,
-            y: bottomRight.y,
-            width: bottomRight.x - topLeft.x,
-            height: topLeft.y - bottomRight.y
-        )
+        let rect = canvasRect(for: selection, using: geometry)
 
         let path = NSBezierPath(rect: rect)
 
@@ -128,6 +143,40 @@ final class ImageCanvasView: NSView {
         guard let imagePoint = geometry.imagePoint(fromCanvasPoint: canvasPoint) else {
             dragOperation = nil
             return
+        }
+
+        if tool == .movePixels {
+            guard let selection = selectionManager.selection,
+                  selection.contains(imagePoint: imagePoint) else {
+                dragOperation = nil
+                return
+            }
+
+            let session: PixelMoveSession
+            if let floatingPixelMove {
+                session = floatingPixelMove
+            } else if let newSession = editableImage?.beginPixelMove(in: selection) {
+                session = newSession
+            } else {
+                dragOperation = nil
+                return
+            }
+
+            dragOperation = .movePixels(
+                startPoint: imagePoint,
+                selection: selection,
+                session: session,
+                startingOffset: session.offset
+            )
+            return
+        }
+
+        if let floatingPixelMove {
+            guard editableImage?.compositePixelMove(floatingPixelMove) == true else {
+                return
+            }
+            self.floatingPixelMove = nil
+            needsDisplay = true
         }
 
         if let selection = selectionManager.selection {
@@ -164,22 +213,36 @@ final class ImageCanvasView: NSView {
     }
     
     override func mouseUp(with event: NSEvent) {
-        defer { dragOperation = nil }
-
         guard let geometry = displayGeometry else {
+            dragOperation = nil
             return
+        }
+
+        let isPixelMove: Bool
+        if case .movePixels = dragOperation {
+            isPixelMove = true
+        } else {
+            isPixelMove = false
         }
 
         let canvasPoint = convert(event.locationInWindow, from: nil)
-        guard let imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint) else {
-            return
+        if let imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint) {
+            updateSelection(
+                to: imagePoint,
+                using: geometry,
+                maintainAspectRatio: event.modifierFlags.contains(.shift)
+            )
         }
 
-        updateSelection(
-            to: imagePoint,
-            using: geometry,
-            maintainAspectRatio: event.modifierFlags.contains(.shift)
-        )
+        if case let .movePixels(_, _, session, _) = dragOperation {
+            floatingPixelMove = session
+            needsDisplay = true
+        }
+
+        dragOperation = nil
+        if !isPixelMove {
+            needsDisplay = true
+        }
     }
     
     private func updateSelection(
@@ -227,9 +290,95 @@ final class ImageCanvasView: NSView {
                 to: resizedCorner,
                 maintainAspectRatio: maintainAspectRatio
             )
+        case let .movePixels(startPoint, originalSelection, session, startingOffset):
+            let previousSelection = selectionManager.selection ?? originalSelection
+            let previousDestination = session.destinationRectangle
+            let deltaX = Int((currentPoint.x - startPoint.x).rounded())
+            let deltaY = Int((currentPoint.y - startPoint.y).rounded())
+            var offset = session.setOffset(
+                byX: startingOffset.x + deltaX,
+                byY: startingOffset.y + deltaY
+            )
+            guard editableImage?.removePixelMoveSource(session) == true else {
+                offset = session.setOffset(byX: startingOffset.x, byY: startingOffset.y)
+                selectionManager.moveSelection(
+                    toX: originalSelection.x,
+                    y: originalSelection.y,
+                    clampedToImageWidth: geometry.imageWidth,
+                    height: geometry.imageHeight
+                )
+                needsDisplay = true
+                return
+            }
+            let selectionDeltaX = offset.x - startingOffset.x
+            let selectionDeltaY = offset.y - startingOffset.y
+            selectionManager.moveSelection(
+                toX: originalSelection.x + Double(selectionDeltaX),
+                y: originalSelection.y + Double(selectionDeltaY),
+                clampedToImageWidth: geometry.imageWidth,
+                height: geometry.imageHeight
+            )
+
+            let currentSelection = selectionManager.selection ?? originalSelection
+            var dirtyRect = NSRect.null
+            for rect in [
+                canvasRect(for: session.sourceRectangle, using: geometry),
+                canvasRect(for: previousDestination, using: geometry),
+                canvasRect(for: session.destinationRectangle, using: geometry),
+                canvasRect(for: previousSelection, using: geometry),
+                canvasRect(for: currentSelection, using: geometry)
+            ] {
+                dirtyRect = dirtyRect.union(rect)
+            }
+            setNeedsDisplay(dirtyRect.insetBy(dx: -resizeHandleSize, dy: -resizeHandleSize).intersection(bounds))
+            return
         }
 
         needsDisplay = true
+    }
+
+    private func drawPixelMovePreview(_ session: PixelMoveSession, using geometry: ImageDisplayGeometry) {
+        session.nsImage.draw(
+            in: canvasRect(for: session.destinationRectangle, using: geometry),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1
+        )
+    }
+
+    private func canvasRect(for rectangle: PixelRectangle, using geometry: ImageDisplayGeometry) -> NSRect {
+        let topLeft = geometry.canvasPoint(
+            fromImagePoint: CGPoint(x: rectangle.x, y: rectangle.y)
+        )
+        let bottomRight = geometry.canvasPoint(
+            fromImagePoint: CGPoint(x: rectangle.maxX, y: rectangle.maxY)
+        )
+
+        return NSRect(
+            x: topLeft.x,
+            y: bottomRight.y,
+            width: bottomRight.x - topLeft.x,
+            height: topLeft.y - bottomRight.y
+        )
+    }
+
+    private func canvasRect(for selection: Selection, using geometry: ImageDisplayGeometry) -> NSRect {
+        let topLeft = geometry.canvasPoint(
+            fromImagePoint: CGPoint(x: selection.x, y: selection.y)
+        )
+        let bottomRight = geometry.canvasPoint(
+            fromImagePoint: CGPoint(
+                x: selection.x + selection.geometry.width,
+                y: selection.y + selection.geometry.height
+            )
+        )
+
+        return NSRect(
+            x: topLeft.x,
+            y: bottomRight.y,
+            width: bottomRight.x - topLeft.x,
+            height: topLeft.y - bottomRight.y
+        )
     }
 
     private func resizeHandleRect(
