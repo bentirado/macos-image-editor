@@ -20,6 +20,7 @@ final class ImageCanvasView: NSView {
         didSet {
             if oldValue !== editableImage {
                 undoManager?.removeAllActions()
+                pixelMoveUndoHistory.removeAll()
                 selectionManager.clearSelection()
                 dragOperation = nil
                 floatingPixelMove = nil
@@ -43,6 +44,9 @@ final class ImageCanvasView: NSView {
     }
 
     private let resizeHandleSize: CGFloat = 8
+    private let pixelMoveUndoHistory = PixelMoveUndoHistory(
+        memoryLimitInBytes: PixelMoveUndoHistory.defaultMemoryLimitInBytes
+    )
     private var dragOperation: DragOperation?
     private var floatingPixelMove: PixelMoveSession?
 
@@ -176,6 +180,8 @@ final class ImageCanvasView: NSView {
             guard editableImage?.compositePixelMove(floatingPixelMove) == true else {
                 return
             }
+            pixelMoveUndoHistory.enforceMemoryLimit()
+            updateUndoManagerLimit()
             self.floatingPixelMove = nil
             needsDisplay = true
         }
@@ -358,12 +364,23 @@ final class ImageCanvasView: NSView {
         originalSelection: Selection,
         with undoManager: UndoManager
     ) {
+        pixelMoveUndoHistory.record(session)
+        updateUndoManagerLimit(using: undoManager)
+        registerUndoAction(for: session, originalSelection: originalSelection, with: undoManager)
+    }
+
+    private func registerUndoAction(
+        for session: PixelMoveSession,
+        originalSelection: Selection,
+        with undoManager: UndoManager
+    ) {
         undoManager.registerUndo(withTarget: self) { target in
             guard let editableImage = target.editableImage,
                   editableImage.undoPixelMove(session) else {
                 return
             }
 
+            target.pixelMoveUndoHistory.didUndo()
             let selectionForRedo = target.selectionManager.selection
             target.floatingPixelMove = nil
             target.selectionManager.restoreSelection(originalSelection)
@@ -377,6 +394,7 @@ final class ImageCanvasView: NSView {
             )
         }
         undoManager.setActionName("Move Pixels")
+        updateUndoManagerLimit(using: undoManager)
     }
 
     private func registerRedo(
@@ -391,17 +409,26 @@ final class ImageCanvasView: NSView {
                 return
             }
 
+            target.pixelMoveUndoHistory.didRedo()
             target.floatingPixelMove = session.hasBeenCommitted ? nil : session
             target.selectionManager.restoreSelection(selection)
             target.dragOperation = nil
             target.needsDisplay = true
-            target.registerUndo(
+            target.registerUndoAction(
                 for: session,
                 originalSelection: originalSelection,
                 with: undoManager
             )
         }
         undoManager.setActionName("Move Pixels")
+        updateUndoManagerLimit(using: undoManager)
+    }
+
+    private func updateUndoManagerLimit(using manager: UndoManager? = nil) {
+        guard let manager = manager ?? undoManager else {
+            return
+        }
+        manager.levelsOfUndo = max(1, pixelMoveUndoHistory.sessions.count)
     }
 
     private func canvasRect(for rectangle: PixelRectangle, using geometry: ImageDisplayGeometry) -> NSRect {

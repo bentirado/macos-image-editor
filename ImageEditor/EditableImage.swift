@@ -44,6 +44,16 @@ final class PixelMoveSession {
         destinationBeforeComposite != nil
     }
 
+    var undoMemoryCostInBytes: Int {
+        let sourceCost = Self.memoryCost(of: pixelRegion)
+        guard let destinationBeforeComposite else {
+            return sourceCost
+        }
+        let destinationCost = Self.memoryCost(of: destinationBeforeComposite)
+        let (combinedCost, overflow) = sourceCost.addingReportingOverflow(destinationCost)
+        return overflow ? Int.max : combinedCost
+    }
+
     var nsImage: NSImage {
         imageWrapper
     }
@@ -86,6 +96,64 @@ final class PixelMoveSession {
         let image = NSImage(size: bitmap.size)
         image.addRepresentation(bitmap)
         imageWrapper = image
+    }
+
+    private static func memoryCost(of bitmap: NSBitmapImageRep) -> Int {
+        let planeCount = max(1, bitmap.numberOfPlanes)
+        let (byteCount, overflow) = bitmap.bytesPerPlane.multipliedReportingOverflow(by: planeCount)
+        return overflow ? Int.max : byteCount
+    }
+}
+
+/// Tracks pixel-move undo sessions within a retained-memory budget.
+final class PixelMoveUndoHistory {
+    static let defaultMemoryLimitInBytes = 256 * 1024 * 1024
+
+    private(set) var sessions: [PixelMoveSession] = []
+    private(set) var undoCursor = 0
+    private let memoryLimitInBytes: Int
+
+    var retainedMemoryInBytes: Int {
+        sessions.reduce(into: 0) { total, session in
+            let (sum, overflow) = total.addingReportingOverflow(session.undoMemoryCostInBytes)
+            total = overflow ? Int.max : sum
+        }
+    }
+
+    init(memoryLimitInBytes: Int) {
+        self.memoryLimitInBytes = max(0, memoryLimitInBytes)
+    }
+
+    /// Adds a move, discards redo entries, and removes oldest history beyond the budget.
+    /// The newest move remains undoable even when that move alone exceeds the budget.
+    func record(_ session: PixelMoveSession) {
+        if undoCursor < sessions.count {
+            sessions.removeSubrange(undoCursor..<sessions.count)
+        }
+        sessions.append(session)
+        undoCursor = sessions.count
+        enforceMemoryLimit()
+    }
+
+    /// Updates the retained history after a move records its destination pixels.
+    func enforceMemoryLimit() {
+        while sessions.count > 1, retainedMemoryInBytes > memoryLimitInBytes {
+            sessions.removeFirst()
+            undoCursor = max(0, undoCursor - 1)
+        }
+    }
+
+    func didUndo() {
+        undoCursor = max(0, undoCursor - 1)
+    }
+
+    func didRedo() {
+        undoCursor = min(sessions.count, undoCursor + 1)
+    }
+
+    func removeAll() {
+        sessions.removeAll()
+        undoCursor = 0
     }
 }
 

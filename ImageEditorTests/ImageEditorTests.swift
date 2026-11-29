@@ -724,6 +724,29 @@ final class EditableImageTests: XCTestCase {
         XCTAssertFalse(session.hasBeenCommitted)
     }
 
+    /// Verifies that the history drops oldest moves when their pixel regions exceed its budget.
+    func testPixelMoveUndoHistoryRetainsNewestSessionsWithinMemoryLimit() throws {
+        let (document, _) = try makeDocumentBitmap(width: 4, height: 1, hasAlpha: true)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1)))
+        let firstSession = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        let secondSession = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        let oneSessionCost = firstSession.undoMemoryCostInBytes
+        let history = PixelMoveUndoHistory(memoryLimitInBytes: oneSessionCost * 2)
+
+        history.record(firstSession)
+        history.record(secondSession)
+        secondSession.setOffset(byX: 1, byY: 0)
+        XCTAssertTrue(editableImage.removePixelMoveSource(secondSession))
+        XCTAssertTrue(editableImage.compositePixelMove(secondSession))
+        history.enforceMemoryLimit()
+
+        XCTAssertEqual(history.sessions.count, 1)
+        XCTAssertTrue(history.sessions.first === secondSession)
+        XCTAssertLessThanOrEqual(history.retainedMemoryInBytes, oneSessionCost * 2)
+        XCTAssertEqual(history.undoCursor, 1)
+    }
+
     private func makeDocumentBitmap(
         width: Int,
         height: Int,
