@@ -678,6 +678,52 @@ final class EditableImageTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 3, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
     }
 
+    /// Verifies that undo and redo restore only the selected and destination regions.
+    func testPixelMoveUndoAndRedoRestoreSourceAndDestination() throws {
+        let (document, sourceBitmap) = try makeDocumentBitmap(width: 4, height: 1, hasAlpha: true)
+        let red = NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1)
+        let green = NSColor(calibratedRed: 0, green: 1, blue: 0, alpha: 1)
+        let blue = NSColor(calibratedRed: 0, green: 0, blue: 1, alpha: 1)
+        sourceBitmap.setColor(red, atX: 0, y: 0)
+        sourceBitmap.setColor(green, atX: 1, y: 0)
+        sourceBitmap.setColor(blue, atX: 2, y: 0)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 1)))
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: 1, byY: 0)
+        XCTAssertTrue(editableImage.removePixelMoveSource(session))
+        XCTAssertTrue(editableImage.compositePixelMove(session))
+
+        XCTAssertTrue(editableImage.undoPixelMove(session))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 1, y: 0)).usingColorSpace(.deviceRGB)?.greenComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.blueComponent, 1)
+
+        XCTAssertTrue(editableImage.redoPixelMove(session))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 1, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).usingColorSpace(.deviceRGB)?.greenComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(sourceBitmap.colorAt(x: 0, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+    }
+
+    /// Verifies that undo and redo can cancel and restore a still-floating selection.
+    func testPixelMoveUndoAndRedoRestoreFloatingSelectionState() throws {
+        let (document, sourceBitmap) = try makeDocumentBitmap(width: 3, height: 1, hasAlpha: true)
+        sourceBitmap.setColor(NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1)))
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: 2, byY: 0)
+        XCTAssertTrue(editableImage.removePixelMoveSource(session))
+
+        XCTAssertTrue(editableImage.undoPixelMove(session))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 1)
+        XCTAssertTrue(editableImage.redoPixelMove(session))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 0)).alphaComponent, 0)
+        XCTAssertFalse(session.hasBeenCommitted)
+    }
+
     private func makeDocumentBitmap(
         width: Int,
         height: Int,

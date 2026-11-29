@@ -52,6 +52,11 @@ final class SelectionManager {
     func clearSelection() {
         selection = nil
     }
+
+    /// Restores a selection captured as part of an editing undo state.
+    func restoreSelection(_ selection: Selection?) {
+        self.selection = selection
+    }
     
     func resizeSelection(
         toWidth newWidth: Double,

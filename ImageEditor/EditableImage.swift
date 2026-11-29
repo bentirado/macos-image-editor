@@ -28,7 +28,8 @@ final class PixelMoveSession {
     private let imageWidth: Int
     private let imageHeight: Int
     private(set) var offset = PixelOffset.zero
-    fileprivate var sourceHasBeenRemoved = false
+    private(set) var sourceHasBeenRemoved = false
+    fileprivate var destinationBeforeComposite: NSBitmapImageRep?
 
     var destinationRectangle: PixelRectangle {
         PixelRectangle(
@@ -39,8 +40,20 @@ final class PixelMoveSession {
         )
     }
 
+    var hasBeenCommitted: Bool {
+        destinationBeforeComposite != nil
+    }
+
     var nsImage: NSImage {
         imageWrapper
+    }
+
+    fileprivate func markSourceAsRemoved() {
+        sourceHasBeenRemoved = true
+    }
+
+    fileprivate func markSourceAsRestored() {
+        sourceHasBeenRemoved = false
     }
 
     fileprivate init(
@@ -162,10 +175,105 @@ final class EditableImage {
     /// Composites a floating selection over the bitmap without clearing its original pixels.
     @discardableResult
     func compositePixelMove(_ session: PixelMoveSession) -> Bool {
+        guard session.offset != .zero || session.sourceHasBeenRemoved else {
+            return true
+        }
+
+        if !bitmap.hasAlpha {
+            guard let alphaBitmap = Self.bitmapWithAlpha(bitmap),
+                  let alphaRegion = Self.bitmapWithAlpha(session.pixelRegion) else {
+                return false
+            }
+            bitmap = alphaBitmap
+            let image = NSImage(size: alphaBitmap.size)
+            image.addRepresentation(alphaBitmap)
+            imageWrapper = image
+            session.replacePixelRegion(with: alphaRegion)
+        }
+
+        let destination = session.destinationRectangle
+        guard destination.x >= 0,
+              destination.y >= 0,
+              destination.maxX <= bitmap.pixelsWide,
+              destination.maxY <= bitmap.pixelsHigh else {
+            return false
+        }
+
+        if session.destinationBeforeComposite == nil {
+            guard let destinationSnapshot = makePixelRegion(from: bitmap, rectangle: destination) else {
+                return false
+            }
+            session.destinationBeforeComposite = destinationSnapshot
+        }
+
+        return drawPixelRegion(session, into: bitmap)
+    }
+
+    /// Clears the original region once the floating selection begins moving.
+    @discardableResult
+    func removePixelMoveSource(_ session: PixelMoveSession) -> Bool {
+        guard !session.sourceHasBeenRemoved else {
+            return true
+        }
         guard session.offset != .zero else {
             return true
         }
 
+        if !bitmap.hasAlpha {
+            guard let alphaBitmap = Self.bitmapWithAlpha(bitmap),
+                  let alphaRegion = Self.bitmapWithAlpha(session.pixelRegion) else {
+                return false
+            }
+            bitmap = alphaBitmap
+            let image = NSImage(size: alphaBitmap.size)
+            image.addRepresentation(alphaBitmap)
+            imageWrapper = image
+            session.replacePixelRegion(with: alphaRegion)
+        }
+
+        guard Self.clearPixelRegion(bitmap, rectangle: session.sourceRectangle) else {
+            return false
+        }
+        session.markSourceAsRemoved()
+        return true
+    }
+
+    /// Restores the original source and the pixels underneath a committed destination.
+    @discardableResult
+    func undoPixelMove(_ session: PixelMoveSession) -> Bool {
+        guard session.sourceHasBeenRemoved else {
+            return false
+        }
+        if let destinationSnapshot = session.destinationBeforeComposite,
+           !restorePixelRegion(destinationSnapshot, at: session.destinationRectangle) {
+            return false
+        }
+        guard restorePixelRegion(session.pixelRegion, at: session.sourceRectangle) else {
+            return false
+        }
+        session.markSourceAsRestored()
+        return true
+    }
+
+    /// Reapplies a pixel move using only the source and destination regions.
+    @discardableResult
+    func redoPixelMove(_ session: PixelMoveSession) -> Bool {
+        guard !session.sourceHasBeenRemoved else {
+            return false
+        }
+        guard removePixelMoveSource(session) else {
+            return false
+        }
+        guard let destinationSnapshot = session.destinationBeforeComposite else {
+            return true
+        }
+        guard restorePixelRegion(destinationSnapshot, at: session.destinationRectangle) else {
+            return false
+        }
+        return drawPixelRegion(session, into: bitmap)
+    }
+
+    private func restorePixelRegion(_ region: NSBitmapImageRep, at rectangle: PixelRectangle) -> Bool {
         if !bitmap.hasAlpha {
             guard let alphaBitmap = Self.bitmapWithAlpha(bitmap) else {
                 return false
@@ -176,17 +284,33 @@ final class EditableImage {
             imageWrapper = image
         }
 
-        let destination = session.destinationRectangle
-        guard destination.x >= 0,
-              destination.y >= 0,
-              destination.maxX <= bitmap.pixelsWide,
-              destination.maxY <= bitmap.pixelsHigh,
-              let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+        let compatibleRegion: NSBitmapImageRep
+        if region.hasAlpha {
+            compatibleRegion = region
+        } else if let alphaRegion = Self.bitmapWithAlpha(region) {
+            compatibleRegion = alphaRegion
+        } else {
             return false
         }
+        return Self.copyPixelRegion(
+            from: compatibleRegion,
+            sourceX: 0,
+            sourceY: 0,
+            to: bitmap,
+            destinationX: rectangle.x,
+            destinationY: rectangle.y,
+            width: rectangle.width,
+            height: rectangle.height
+        )
+    }
 
+    private func drawPixelRegion(_ session: PixelMoveSession, into bitmap: NSBitmapImageRep) -> Bool {
+        guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+            return false
+        }
         let image = NSImage(size: session.pixelRegion.size)
         image.addRepresentation(session.pixelRegion)
+        let destination = session.destinationRectangle
         let targetRect = NSRect(
             x: destination.x,
             y: bitmap.pixelsHigh - destination.maxY,
@@ -206,33 +330,6 @@ final class EditableImage {
             hints: nil
         )
         NSGraphicsContext.restoreGraphicsState()
-        return true
-    }
-
-    /// Clears the original region once the floating selection begins moving.
-    @discardableResult
-    func removePixelMoveSource(_ session: PixelMoveSession) -> Bool {
-        guard !session.sourceHasBeenRemoved else {
-            return true
-        }
-        guard session.offset != .zero else {
-            return true
-        }
-
-        if !bitmap.hasAlpha {
-            guard let alphaBitmap = Self.bitmapWithAlpha(bitmap) else {
-                return false
-            }
-            bitmap = alphaBitmap
-            let image = NSImage(size: alphaBitmap.size)
-            image.addRepresentation(alphaBitmap)
-            imageWrapper = image
-        }
-
-        guard Self.clearPixelRegion(bitmap, rectangle: session.sourceRectangle) else {
-            return false
-        }
-        session.sourceHasBeenRemoved = true
         return true
     }
 

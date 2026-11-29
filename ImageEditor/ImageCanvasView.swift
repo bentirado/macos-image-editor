@@ -19,6 +19,7 @@ final class ImageCanvasView: NSView {
     var editableImage: EditableImage? {
         didSet {
             if oldValue !== editableImage {
+                undoManager?.removeAllActions()
                 selectionManager.clearSelection()
                 dragOperation = nil
                 floatingPixelMove = nil
@@ -299,6 +300,8 @@ final class ImageCanvasView: NSView {
                 byX: startingOffset.x + deltaX,
                 byY: startingOffset.y + deltaY
             )
+            let shouldRegisterUndo = !session.sourceHasBeenRemoved
+
             guard editableImage?.removePixelMoveSource(session) == true else {
                 offset = session.setOffset(byX: startingOffset.x, byY: startingOffset.y)
                 selectionManager.moveSelection(
@@ -310,6 +313,10 @@ final class ImageCanvasView: NSView {
                 needsDisplay = true
                 return
             }
+            if shouldRegisterUndo, let undoManager {
+                registerUndo(for: session, originalSelection: originalSelection, with: undoManager)
+            }
+
             let selectionDeltaX = offset.x - startingOffset.x
             let selectionDeltaY = offset.y - startingOffset.y
             selectionManager.moveSelection(
@@ -344,6 +351,57 @@ final class ImageCanvasView: NSView {
             operation: .sourceOver,
             fraction: 1
         )
+    }
+
+    private func registerUndo(
+        for session: PixelMoveSession,
+        originalSelection: Selection,
+        with undoManager: UndoManager
+    ) {
+        undoManager.registerUndo(withTarget: self) { target in
+            guard let editableImage = target.editableImage,
+                  editableImage.undoPixelMove(session) else {
+                return
+            }
+
+            let selectionForRedo = target.selectionManager.selection
+            target.floatingPixelMove = nil
+            target.selectionManager.restoreSelection(originalSelection)
+            target.dragOperation = nil
+            target.needsDisplay = true
+            target.registerRedo(
+                for: session,
+                selection: selectionForRedo,
+                originalSelection: originalSelection,
+                with: undoManager
+            )
+        }
+        undoManager.setActionName("Move Pixels")
+    }
+
+    private func registerRedo(
+        for session: PixelMoveSession,
+        selection: Selection?,
+        originalSelection: Selection,
+        with undoManager: UndoManager
+    ) {
+        undoManager.registerUndo(withTarget: self) { target in
+            guard let editableImage = target.editableImage,
+                  editableImage.redoPixelMove(session) else {
+                return
+            }
+
+            target.floatingPixelMove = session.hasBeenCommitted ? nil : session
+            target.selectionManager.restoreSelection(selection)
+            target.dragOperation = nil
+            target.needsDisplay = true
+            target.registerUndo(
+                for: session,
+                originalSelection: originalSelection,
+                with: undoManager
+            )
+        }
+        undoManager.setActionName("Move Pixels")
     }
 
     private func canvasRect(for rectangle: PixelRectangle, using geometry: ImageDisplayGeometry) -> NSRect {
