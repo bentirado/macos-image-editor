@@ -226,6 +226,28 @@ final class EditableImage {
         self.imageWrapper = image
     }
 
+    /// Creates an independent bitmap snapshot for export without changing the editing state.
+    func bitmapCopyForExport() -> NSBitmapImageRep? {
+        guard let copy = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: bitmap.pixelsWide,
+            pixelsHigh: bitmap.pixelsHigh,
+            bitsPerSample: bitmap.bitsPerSample,
+            samplesPerPixel: bitmap.samplesPerPixel,
+            hasAlpha: bitmap.hasAlpha,
+            isPlanar: bitmap.isPlanar,
+            colorSpaceName: bitmap.colorSpaceName,
+            bitmapFormat: bitmap.bitmapFormat,
+            bytesPerRow: bitmap.bytesPerRow,
+            bitsPerPixel: bitmap.bitsPerPixel
+        ), Self.copyPixelData(from: bitmap, to: copy) else {
+            return nil
+        }
+
+        copy.size = bitmap.size
+        return copy
+    }
+
     private static func copyPixelData(
         from source: NSBitmapImageRep,
         to destination: NSBitmapImageRep

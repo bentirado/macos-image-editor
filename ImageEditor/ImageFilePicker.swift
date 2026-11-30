@@ -20,4 +20,21 @@ enum ImageFilePicker {
         
         return panel.url
     }
+
+    /// Presents a native save panel restricted to PNG output.
+    static func choosePNGSaveURL(defaultName: String) -> URL? {
+        let panel = NSSavePanel()
+        panel.title = "Save Image As"
+        panel.prompt = "Save"
+        panel.allowedContentTypes = [.png]
+        panel.allowsOtherFileTypes = false
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = defaultName
+
+        guard panel.runModal() == .OK else {
+            return nil
+        }
+
+        return panel.url
+    }
 }

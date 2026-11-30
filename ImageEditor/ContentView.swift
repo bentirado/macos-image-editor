@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var openedDocument: ImageDocument?
     @State private var editableImage: EditableImage?
     @State private var canvasTool: CanvasTool = .selection
+    @State private var saveError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,6 +26,11 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 190)
+
+                Button("Save As PNG") {
+                    saveEditableImageAsPNG()
+                }
+                .disabled(editableImage == nil)
 
                 Button("Open Image") {
                     guard let url = ImageFilePicker.chooseImageURL() else {
@@ -68,5 +74,42 @@ struct ContentView: View {
                 .zIndex(0)
         }
         .frame(minWidth: 900, minHeight: 600)
+        .alert(
+            "Unable to Save PNG",
+            isPresented: Binding(
+                get: { saveError != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        saveError = nil
+                    }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(saveError ?? "The image could not be saved.")
+        }
+    }
+
+    private func saveEditableImageAsPNG() {
+        guard let editableImage else {
+            return
+        }
+
+        let baseName = openedDocument?.sourceURL.deletingPathExtension().lastPathComponent ?? "Untitled"
+        guard let url = ImageFilePicker.choosePNGSaveURL(defaultName: "\(baseName).png") else {
+            return
+        }
+
+        guard let data = ImageExporter.pngData(from: editableImage) else {
+            saveError = "The current image state could not be encoded as PNG."
+            return
+        }
+
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            saveError = error.localizedDescription
+        }
     }
 }
