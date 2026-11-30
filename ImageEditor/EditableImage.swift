@@ -6,9 +6,81 @@ struct PixelOffset: Equatable {
     let y: Int
 }
 
+/// An integer pixel rectangle with a top-left image-space origin.
+struct PixelRectangle: Equatable {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+
+    var maxX: Int { x + width }
+    var maxY: Int { y + height }
+}
+
+/// Holds a snapshot of selected pixels while they are moved over the image.
+final class PixelMoveSession {
+    let sourceSelection: Selection
+    let sourceRectangle: PixelRectangle
+    let pixelRegion: NSBitmapImageRep
+    let image: NSImage
+
+    private let imageWidth: Int
+    private let imageHeight: Int
+    private(set) var offset = PixelOffset(x: 0, y: 0)
+
+    var destinationRectangle: PixelRectangle {
+        PixelRectangle(
+            x: sourceRectangle.x + offset.x,
+            y: sourceRectangle.y + offset.y,
+            width: sourceRectangle.width,
+            height: sourceRectangle.height
+        )
+    }
+
+    fileprivate init(
+        sourceSelection: Selection,
+        sourceRectangle: PixelRectangle,
+        pixelRegion: NSBitmapImageRep,
+        imageWidth: Int,
+        imageHeight: Int
+    ) {
+        self.sourceSelection = sourceSelection
+        self.sourceRectangle = sourceRectangle
+        self.pixelRegion = pixelRegion
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        let image = NSImage(size: pixelRegion.size)
+        image.addRepresentation(pixelRegion)
+        self.image = image
+    }
+
+    /// Updates the floating position while keeping the whole region in the image.
+    @discardableResult
+    func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
+        offset = PixelOffset(
+            x: min(max(x, -sourceRectangle.x), imageWidth - sourceRectangle.maxX),
+            y: min(max(y, -sourceRectangle.y), imageHeight - sourceRectangle.maxY)
+        )
+        return offset
+    }
+}
+
 /// Owns an editable bitmap copy so pixel operations can leave the source image untouched.
 final class EditableImage {
     private(set) var bitmap: NSBitmapImageRep
+    private var imageWrapper: NSImage
+    private(set) var floatingPixelMove: PixelMoveSession?
+
+    /// A display-ready wrapper around the current editable bitmap.
+    var nsImage: NSImage { imageWrapper }
+
+    /// Whether this bitmap format can be moved by the pixel tool.
+    var supportsPixelMovement: Bool {
+        !bitmap.bitmapFormat.contains(.floatingPointSamples)
+            && bitmap.bitsPerSample >= 8
+            && bitmap.bitsPerSample.isMultiple(of: 8)
+            && bitmap.bitsPerPixel.isMultiple(of: 8)
+    }
 
     var pixelSize: CGSize {
         CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
@@ -58,73 +130,73 @@ final class EditableImage {
             return nil
         }
 
-        let samplesPerPixel = bitmap.samplesPerPixel
-        let pixelCount = regionWidth * regionHeight
-        guard samplesPerPixel > 0, pixelCount <= Int.max / samplesPerPixel else {
+        guard ensureAlphaChannel() else {
             return nil
         }
 
-        var pixelData = [Int](repeating: 0, count: pixelCount * samplesPerPixel)
-        let pixelsRead = pixelData.withUnsafeMutableBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else {
-                return false
-            }
-
-            for row in 0..<regionHeight {
-                for column in 0..<regionWidth {
-                    let pixelOffset = (row * regionWidth + column) * samplesPerPixel
-                    bitmap.getPixel(
-                        baseAddress.advanced(by: pixelOffset),
-                        atX: sourceX + column,
-                        y: sourceY + row
-                    )
-                }
-            }
-            return true
-        }
-        guard pixelsRead else {
+        let sourceRectangle = PixelRectangle(
+            x: sourceX,
+            y: sourceY,
+            width: regionWidth,
+            height: regionHeight
+        )
+        guard let pixelRegion = makePixelRegion(from: bitmap, rectangle: sourceRectangle),
+              clearPixelRegion(sourceRectangle),
+              copyPixelRegion(
+                from: pixelRegion,
+                toX: sourceX + offset.x,
+                y: sourceY + offset.y
+              ) else {
             return nil
         }
 
-        var clearedPixel = [Int](repeating: 0, count: samplesPerPixel)
-        let sourceCleared = clearedPixel.withUnsafeMutableBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else {
-                return false
-            }
-
-            for row in 0..<regionHeight {
-                for column in 0..<regionWidth {
-                    bitmap.setPixel(baseAddress, atX: sourceX + column, y: sourceY + row)
-                }
-            }
-            return true
-        }
-        guard sourceCleared else {
-            return nil
-        }
-
-        let pixelsWritten = pixelData.withUnsafeMutableBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else {
-                return false
-            }
-
-            for row in 0..<regionHeight {
-                for column in 0..<regionWidth {
-                    let pixelOffset = (row * regionWidth + column) * samplesPerPixel
-                    bitmap.setPixel(
-                        baseAddress.advanced(by: pixelOffset),
-                        atX: sourceX + offset.x + column,
-                        y: sourceY + offset.y + row
-                    )
-                }
-            }
-            return true
-        }
-        guard pixelsWritten else {
-            return nil
-        }
-
+        refreshImageWrapper()
         return offset
+    }
+
+    /// Captures a selection once so pointer movement can redraw it without copying pixels each frame.
+    func beginPixelMove(in selection: Selection) -> PixelMoveSession? {
+        guard supportsPixelMovement,
+              let rectangle = pixelRectangle(for: selection),
+              ensureAlphaChannel(),
+              let pixelRegion = makePixelRegion(from: bitmap, rectangle: rectangle) else {
+            return nil
+        }
+
+        return PixelMoveSession(
+            sourceSelection: selection,
+            sourceRectangle: rectangle,
+            pixelRegion: pixelRegion,
+            imageWidth: bitmap.pixelsWide,
+            imageHeight: bitmap.pixelsHigh
+        )
+    }
+
+    /// Keeps a completed move floating so it can be repositioned after the drop.
+    func setFloatingPixelMove(_ session: PixelMoveSession?) {
+        floatingPixelMove = session
+    }
+
+    /// Commits the floating pixels into the bitmap, ending the move session.
+    @discardableResult
+    func commitFloatingPixelMove() -> Bool {
+        guard let floatingPixelMove else {
+            return true
+        }
+
+        let offset = floatingPixelMove.offset
+        if offset != PixelOffset(x: 0, y: 0) {
+            guard movePixels(
+                in: floatingPixelMove.sourceSelection,
+                byX: offset.x,
+                byY: offset.y
+            ) != nil else {
+                return false
+            }
+        }
+
+        self.floatingPixelMove = nil
+        return true
     }
 
     /// Creates an independent bitmap copy from an image document.
@@ -149,6 +221,9 @@ final class EditableImage {
 
         editableBitmap.size = sourceBitmap.size
         self.bitmap = editableBitmap
+        let image = NSImage(size: editableBitmap.size)
+        image.addRepresentation(editableBitmap)
+        self.imageWrapper = image
     }
 
     private static func copyPixelData(
@@ -229,6 +304,136 @@ final class EditableImage {
 
         alphaBitmap.size = bitmap.size
         bitmap = alphaBitmap
+        refreshImageWrapper()
         return true
+    }
+
+    private func pixelRectangle(for selection: Selection) -> PixelRectangle? {
+        let selectionMaxX = selection.x + selection.geometry.width
+        let selectionMaxY = selection.y + selection.geometry.height
+        guard selection.x.isFinite,
+              selection.y.isFinite,
+              selectionMaxX.isFinite,
+              selectionMaxY.isFinite else {
+            return nil
+        }
+
+        let sourceX = Int(min(max(floor(selection.x), 0), Double(bitmap.pixelsWide)))
+        let sourceY = Int(min(max(floor(selection.y), 0), Double(bitmap.pixelsHigh)))
+        let sourceMaxX = Int(min(max(ceil(selectionMaxX), 0), Double(bitmap.pixelsWide)))
+        let sourceMaxY = Int(min(max(ceil(selectionMaxY), 0), Double(bitmap.pixelsHigh)))
+        let width = sourceMaxX - sourceX
+        let height = sourceMaxY - sourceY
+        guard width > 0, height > 0 else {
+            return nil
+        }
+
+        return PixelRectangle(x: sourceX, y: sourceY, width: width, height: height)
+    }
+
+    private func makePixelRegion(
+        from bitmap: NSBitmapImageRep,
+        rectangle: PixelRectangle
+    ) -> NSBitmapImageRep? {
+        guard let region = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: rectangle.width,
+            pixelsHigh: rectangle.height,
+            bitsPerSample: bitmap.bitsPerSample,
+            samplesPerPixel: bitmap.samplesPerPixel,
+            hasAlpha: bitmap.hasAlpha,
+            isPlanar: bitmap.isPlanar,
+            colorSpaceName: bitmap.colorSpaceName,
+            bitmapFormat: bitmap.bitmapFormat,
+            bytesPerRow: 0,
+            bitsPerPixel: bitmap.bitsPerPixel
+        ) else {
+            return nil
+        }
+
+        let samplesPerPixel = bitmap.samplesPerPixel
+        guard samplesPerPixel > 0 else {
+            return nil
+        }
+
+        var samples = [Int](repeating: 0, count: samplesPerPixel)
+        let copied = samples.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return false
+            }
+            for row in 0..<rectangle.height {
+                for column in 0..<rectangle.width {
+                    bitmap.getPixel(
+                        baseAddress,
+                        atX: rectangle.x + column,
+                        y: rectangle.y + row
+                    )
+                    region.setPixel(baseAddress, atX: column, y: row)
+                }
+            }
+            return true
+        }
+        guard copied else {
+            return nil
+        }
+        region.size = CGSize(width: rectangle.width, height: rectangle.height)
+        return region
+    }
+
+    private func clearPixelRegion(_ rectangle: PixelRectangle) -> Bool {
+        let samplesPerPixel = bitmap.samplesPerPixel
+        guard samplesPerPixel > 0 else {
+            return false
+        }
+        var transparentPixel = [Int](repeating: 0, count: samplesPerPixel)
+        return transparentPixel.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return false
+            }
+            for row in 0..<rectangle.height {
+                for column in 0..<rectangle.width {
+                    bitmap.setPixel(
+                        baseAddress,
+                        atX: rectangle.x + column,
+                        y: rectangle.y + row
+                    )
+                }
+            }
+            return true
+        }
+    }
+
+    private func copyPixelRegion(
+        from source: NSBitmapImageRep,
+        toX destinationX: Int,
+        y destinationY: Int
+    ) -> Bool {
+        let samplesPerPixel = bitmap.samplesPerPixel
+        guard samplesPerPixel > 0, source.samplesPerPixel == samplesPerPixel else {
+            return false
+        }
+        var samples = [Int](repeating: 0, count: samplesPerPixel)
+        return samples.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                return false
+            }
+            for row in 0..<source.pixelsHigh {
+                for column in 0..<source.pixelsWide {
+                    source.getPixel(baseAddress, atX: column, y: row)
+                    bitmap.setPixel(
+                        baseAddress,
+                        atX: destinationX + column,
+                        y: destinationY + row
+                    )
+                }
+            }
+            return true
+        }
+    }
+
+    private func refreshImageWrapper() {
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        imageWrapper = image
     }
 }

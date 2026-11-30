@@ -5,6 +5,8 @@ struct ContentView: View {
     
     @State private var documentController = ImageDocumentController()
     @State private var openedDocument: ImageDocument?
+    @State private var editableImage: EditableImage?
+    @State private var canvasTool: CanvasTool = .selection
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,6 +17,15 @@ struct ContentView: View {
 
                 Spacer()
 
+                Picker("Tool", selection: $canvasTool) {
+                    Text("Select").tag(CanvasTool.selection)
+                    Text("Move Pixels")
+                        .tag(CanvasTool.movePixels)
+                        .disabled(editableImage?.supportsPixelMovement != true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+
                 Button("Open Image") {
                     guard let url = ImageFilePicker.chooseImageURL() else {
                         return
@@ -23,6 +34,12 @@ struct ContentView: View {
                     do {
                         try documentController.open(from: url)
                         openedDocument = documentController.document
+                        if let openedDocument {
+                            editableImage = EditableImage(document: openedDocument)
+                        } else {
+                            editableImage = nil
+                        }
+                        canvasTool = .selection
                     } catch {
                         print("Failed to open image: \(error)")
                     }
@@ -41,7 +58,11 @@ struct ContentView: View {
             Divider()
                 .zIndex(1)
 
-            ImageCanvas(document: openedDocument)
+            ImageCanvas(
+                document: openedDocument,
+                editableImage: editableImage,
+                tool: canvasTool
+            )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .zIndex(0)
