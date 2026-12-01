@@ -7,16 +7,22 @@ final class PixelMoveUndoRecord {
     let sourcePixels: NSBitmapImageRep
     let previousDestinationPixels: NSBitmapImageRep?
     let memoryCostInBytes: Int
+    let beforeStateToken: UUID
+    let afterStateToken: UUID
 
     init(
         session: PixelMoveSession,
-        previousDestinationPixels: NSBitmapImageRep?
+        previousDestinationPixels: NSBitmapImageRep?,
+        beforeStateToken: UUID,
+        afterStateToken: UUID
     ) {
         sourceRectangle = session.sourceRectangle
         destinationRectangle = session.destinationRectangle
         sourcePixels = session.pixelRegion
         self.previousDestinationPixels = previousDestinationPixels
         memoryCostInBytes = session.undoMemoryCostInBytes
+        self.beforeStateToken = beforeStateToken
+        self.afterStateToken = afterStateToken
     }
 }
 
@@ -43,15 +49,21 @@ final class PixelMoveUndoHistory {
     /// Records a move, evicting oldest undo entries to stay within the budget.
     func record(
         _ session: PixelMoveSession,
-        previousDestinationPixels: NSBitmapImageRep? = nil
+        previousDestinationPixels: NSBitmapImageRep? = nil,
+        beforeStateToken: UUID? = nil,
+        afterStateToken: UUID? = nil
     ) {
         guard session.offset != PixelOffset(x: 0, y: 0) else {
             return
         }
         redoEntries.removeAll(keepingCapacity: true)
+        let beforeToken = beforeStateToken ?? UUID()
+        let afterToken = afterStateToken ?? UUID()
         let entry = PixelMoveUndoRecord(
             session: session,
-            previousDestinationPixels: previousDestinationPixels
+            previousDestinationPixels: previousDestinationPixels,
+            beforeStateToken: beforeToken,
+            afterStateToken: afterToken
         )
 
         guard entry.memoryCostInBytes <= memoryLimitInBytes else {

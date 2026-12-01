@@ -62,34 +62,12 @@ struct ContentView: View {
                 .disabled(openedDocument == nil)
 
                 Button("Save As PNG") {
-                    saveEditableImageAsPNG()
+                    _ = saveEditableImageAsPNG()
                 }
                 .disabled(editableImage == nil)
 
                 Button("Open Image") {
-                    guard let url = ImageFilePicker.chooseImageURL() else {
-                        return
-                    }
-                    
-                    do {
-                        try documentController.open(from: url)
-                        openedDocument = documentController.document
-                        if let openedDocument {
-                            editableImage = EditableImage(document: openedDocument)
-                        } else {
-                            editableImage = nil
-                        }
-                        canvasTool = .selection
-                        if let openedDocument {
-                            canvasViewport.updateImageSize(
-                                width: openedDocument.pixelSize.width,
-                                height: openedDocument.pixelSize.height
-                            )
-                            canvasViewport.fitToWindow()
-                        }
-                    } catch {
-                        print("Failed to open image: \(error)")
-                    }
+                    openImage()
                 }
             }
             .padding()
@@ -134,25 +112,97 @@ struct ContentView: View {
         .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
     }
 
-    private func saveEditableImageAsPNG() {
+    private func saveEditableImageAsPNG() -> OpenImageReplacementPolicy.SaveOutcome {
         guard let editableImage else {
-            return
+            return .failed
         }
 
         let baseName = openedDocument?.sourceURL.deletingPathExtension().lastPathComponent ?? "Untitled"
         guard let url = ImageFilePicker.choosePNGSaveURL(defaultName: "\(baseName).png") else {
-            return
+            return .cancelled
         }
 
         guard let data = ImageExporter.pngData(from: editableImage) else {
             saveError = "The current image state could not be encoded as PNG."
-            return
+            return .failed
         }
 
         do {
             try data.write(to: url, options: .atomic)
+            editableImage.markSaved()
+            return .succeeded
         } catch {
             saveError = error.localizedDescription
+            return .failed
         }
+    }
+
+    private func openImage() {
+        // Select the candidate first so canceling the picker never prompts or mutates state.
+        guard let url = ImageFilePicker.chooseImageURL(),
+              mayReplaceCurrentDocument() else {
+            return
+        }
+
+        do {
+            let document = try ImageLoader.load(from: url)
+            guard let newEditableImage = EditableImage(document: document) else {
+                print("Failed to create an editable copy of the selected image")
+                return
+            }
+
+            // Replace the document only after loading and editable-copy creation succeed.
+            documentController.open(document)
+            openedDocument = document
+            editableImage = newEditableImage
+            canvasTool = .selection
+            canvasViewport.updateImageSize(
+                width: document.pixelSize.width,
+                height: document.pixelSize.height
+            )
+            canvasViewport.fitToWindow()
+        } catch {
+            print("Failed to open image: \(error)")
+        }
+    }
+
+    private func mayReplaceCurrentDocument() -> Bool {
+        let hasUnsavedChanges = editableImage?.hasUnsavedChanges == true
+        guard hasUnsavedChanges else {
+            return OpenImageReplacementPolicy.shouldReplace(
+                hasUnsavedChanges: false,
+                choice: nil
+            )
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Save changes before opening another image?"
+        alert.informativeText = "Your edits to this image have not been saved."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+
+        let choice: OpenImageReplacementPolicy.Choice
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            choice = .save
+        case .alertSecondButtonReturn:
+            choice = .discard
+        default:
+            choice = .cancel
+        }
+
+        let saveOutcome: OpenImageReplacementPolicy.SaveOutcome?
+        if choice == .save {
+            saveOutcome = saveEditableImageAsPNG()
+        } else {
+            saveOutcome = nil
+        }
+
+        return OpenImageReplacementPolicy.shouldReplace(
+            hasUnsavedChanges: true,
+            choice: choice,
+            saveOutcome: saveOutcome
+        )
     }
 }

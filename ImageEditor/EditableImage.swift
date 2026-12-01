@@ -20,6 +20,7 @@ struct PixelRectangle: Equatable {
 
 /// Holds a snapshot of selected pixels while they are moved over the image.
 final class PixelMoveSession {
+    let id = UUID()
     let sourceSelection: Selection
     let sourceRectangle: PixelRectangle
     let pixelRegion: NSBitmapImageRep
@@ -28,6 +29,9 @@ final class PixelMoveSession {
     private let imageWidth: Int
     private let imageHeight: Int
     private(set) var offset = PixelOffset(x: 0, y: 0)
+    private(set) var stateToken = UUID()
+    private var savedOffset: PixelOffset?
+    private var savedOffsetToken: UUID?
 
     /// Estimated bytes retained by undo, including the old destination region.
     var undoMemoryCostInBytes: Int {
@@ -70,11 +74,26 @@ final class PixelMoveSession {
     /// Updates the floating position while keeping the whole region in the image.
     @discardableResult
     func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
-        offset = PixelOffset(
+        let newOffset = PixelOffset(
             x: min(max(x, -sourceRectangle.x), imageWidth - sourceRectangle.maxX),
             y: min(max(y, -sourceRectangle.y), imageHeight - sourceRectangle.maxY)
         )
+        if newOffset != offset {
+            offset = newOffset
+            if newOffset == savedOffset, let savedOffsetToken {
+                stateToken = savedOffsetToken
+            } else {
+                stateToken = UUID()
+            }
+        }
         return offset
+    }
+
+    /// Remembers this floating position so returning to it restores its saved token.
+    fileprivate func markCurrentPositionSaved() -> UUID {
+        savedOffset = offset
+        savedOffsetToken = stateToken
+        return stateToken
     }
 }
 
@@ -96,6 +115,9 @@ final class EditableImage {
     /// Increments once for each selection restore request for the canvas to consume.
     private(set) var selectionRestoreVersion = 0
 
+    private var committedStateToken: UUID
+    private var savedStateToken: UUID
+
     /// A display-ready wrapper around the current editable bitmap.
     var nsImage: NSImage { imageWrapper }
 
@@ -109,6 +131,11 @@ final class EditableImage {
 
     var pixelSize: CGSize {
         CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+    }
+
+    /// Whether the currently visible pixels differ from the last successfully saved state.
+    var hasUnsavedChanges: Bool {
+        visibleStateToken != savedStateToken
     }
 
     /// Whether the current state supports undo, including canceling a floating preview.
@@ -222,7 +249,7 @@ final class EditableImage {
 
         let offset = floatingPixelMove.offset
         if offset != PixelOffset(x: 0, y: 0) {
-            guard commitPixelMove(floatingPixelMove) else {
+            guard commitPixelMove(floatingPixelMove, resultingStateToken: visibleStateToken) else {
                 return false
             }
         }
@@ -259,6 +286,7 @@ final class EditableImage {
         }
 
         pixelMoveHistory.didUndo()
+        committedStateToken = entry.beforeStateToken
         publishSelectionRestore(for: entry.sourceRectangle)
         refreshImageWrapper()
         revision += 1
@@ -280,6 +308,7 @@ final class EditableImage {
         }
 
         pixelMoveHistory.didRedo()
+        committedStateToken = entry.afterStateToken
         publishSelectionRestore(for: entry.destinationRectangle)
         refreshImageWrapper()
         revision += 1
@@ -311,6 +340,20 @@ final class EditableImage {
         let image = NSImage(size: editableBitmap.size)
         image.addRepresentation(editableBitmap)
         self.imageWrapper = image
+        let initialState = UUID()
+        self.committedStateToken = initialState
+        self.savedStateToken = initialState
+    }
+
+    /// Marks the exact currently visible image state as saved.
+    func markSaved() {
+        if let session = floatingPixelMove,
+           session.offset != PixelOffset(x: 0, y: 0) {
+            savedStateToken = session.markCurrentPositionSaved()
+        } else {
+            savedStateToken = committedStateToken
+        }
+        revision += 1
     }
 
     /// Creates an independent bitmap snapshot for export without changing the editing state.
@@ -541,7 +584,10 @@ final class EditableImage {
     }
 
     /// Applies a captured move and records the destination pixels needed to undo it.
-    private func commitPixelMove(_ session: PixelMoveSession) -> Bool {
+    private func commitPixelMove(
+        _ session: PixelMoveSession,
+        resultingStateToken: UUID? = nil
+    ) -> Bool {
         guard session.offset != PixelOffset(x: 0, y: 0),
               bitmap.hasAlpha else {
             return false
@@ -563,15 +609,20 @@ final class EditableImage {
             return false
         }
 
+        let beforeStateToken = committedStateToken
+        let afterStateToken = resultingStateToken ?? UUID()
         if let previousDestinationPixels {
             pixelMoveHistory.record(
                 session,
-                previousDestinationPixels: previousDestinationPixels
+                previousDestinationPixels: previousDestinationPixels,
+                beforeStateToken: beforeStateToken,
+                afterStateToken: afterStateToken
             )
         } else {
             pixelMoveHistory.clear()
         }
 
+        committedStateToken = afterStateToken
         refreshImageWrapper()
         revision += 1
         return true
@@ -599,5 +650,14 @@ final class EditableImage {
         let image = NSImage(size: bitmap.size)
         image.addRepresentation(bitmap)
         imageWrapper = image
+    }
+
+    private var visibleStateToken: UUID {
+        guard let session = floatingPixelMove,
+              session.offset != PixelOffset(x: 0, y: 0) else {
+            return committedStateToken
+        }
+
+        return session.stateToken
     }
 }
