@@ -8,6 +8,12 @@ struct ContentView: View {
     @State private var editableImage: EditableImage?
     @State private var canvasTool: CanvasTool = .selection
     @State private var saveError: String?
+    @State private var canvasViewport = CanvasViewport(
+        canvasWidth: 1,
+        canvasHeight: 1,
+        imageWidth: 1,
+        imageHeight: 1
+    )
 
     var body: some View {
         let _ = editableImage?.revision
@@ -28,6 +34,33 @@ struct ContentView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 190)
 
+                Button("−") {
+                    canvasViewport.zoomOut(around: canvasViewport.canvasCenter)
+                }
+                .accessibilityLabel("Zoom Out")
+                .disabled(openedDocument == nil)
+
+                Text("\(Int((canvasViewport.zoomScale * 100).rounded()))%")
+                    .monospacedDigit()
+                    .frame(minWidth: 44)
+                    .accessibilityLabel("Zoom level")
+
+                Button("+") {
+                    canvasViewport.zoomIn(around: canvasViewport.canvasCenter)
+                }
+                .accessibilityLabel("Zoom In")
+                .disabled(openedDocument == nil)
+
+                Button("100%") {
+                    canvasViewport.set100Percent(around: canvasViewport.canvasCenter)
+                }
+                .disabled(openedDocument == nil)
+
+                Button("Fit") {
+                    canvasViewport.fitToWindow()
+                }
+                .disabled(openedDocument == nil)
+
                 Button("Save As PNG") {
                     saveEditableImageAsPNG()
                 }
@@ -47,6 +80,13 @@ struct ContentView: View {
                             editableImage = nil
                         }
                         canvasTool = .selection
+                        if let openedDocument {
+                            canvasViewport.updateImageSize(
+                                width: openedDocument.pixelSize.width,
+                                height: openedDocument.pixelSize.height
+                            )
+                            canvasViewport.fitToWindow()
+                        }
                     } catch {
                         print("Failed to open image: \(error)")
                     }
@@ -68,7 +108,8 @@ struct ContentView: View {
             ImageCanvas(
                 document: openedDocument,
                 editableImage: editableImage,
-                tool: canvasTool
+                tool: canvasTool,
+                viewport: canvasViewport
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()

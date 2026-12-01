@@ -1,5 +1,6 @@
 
 import Foundation
+import CoreGraphics
 
 
 /// Describes the image's position and dimensions when displayed
@@ -43,20 +44,54 @@ struct ImageDisplayGeometry {
 
         let widthRatio = canvasWidth / imageWidth
         let heightRatio = canvasHeight / imageHeight
+        let fitScale = min(widthRatio, heightRatio, 1.0)
+        self.init(
+            canvasWidth: canvasWidth,
+            canvasHeight: canvasHeight,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
+            zoomScale: fitScale,
+            panOffset: .zero
+        )
+    }
 
-        let scale = min(widthRatio, heightRatio, 1.0)
+    /// Calculates display geometry at a requested pixel-to-point scale and pan offset.
+    init?(
+        canvasWidth: Double,
+        canvasHeight: Double,
+        imageWidth: Double,
+        imageHeight: Double,
+        zoomScale: Double,
+        panOffset: CGPoint
+    ) {
+        guard canvasWidth > 0,
+              canvasHeight > 0,
+              imageWidth > 0,
+              imageHeight > 0,
+              zoomScale > 0,
+              canvasWidth.isFinite,
+              canvasHeight.isFinite,
+              imageWidth.isFinite,
+              imageHeight.isFinite,
+              zoomScale.isFinite,
+              panOffset.x.isFinite,
+              panOffset.y.isFinite else {
+            return nil
+        }
 
-        let displayedWidth = imageWidth * scale
-        let displayedHeight = imageHeight * scale
+        let displayedWidth = imageWidth * zoomScale
+        let displayedHeight = imageHeight * zoomScale
+        guard displayedWidth.isFinite, displayedHeight.isFinite else {
+            return nil
+        }
 
-        self.scale = scale
+        self.scale = zoomScale
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
         self.width = displayedWidth
         self.height = displayedHeight
-
-        self.x = (canvasWidth - displayedWidth) / 2
-        self.y = (canvasHeight - displayedHeight) / 2
+        self.x = (canvasWidth - displayedWidth) / 2 + Double(panOffset.x)
+        self.y = (canvasHeight - displayedHeight) / 2 + Double(panOffset.y)
     }
 
     /// Converts an image-space point into the displayed canvas rectangle.

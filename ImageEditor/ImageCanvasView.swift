@@ -11,6 +11,14 @@ final class ImageCanvasView: NSView {
 
     var imagePixelSize: CGSize? {
         didSet {
+            updateViewportDimensions()
+            needsDisplay = true
+        }
+    }
+
+    var viewport: CanvasViewport? {
+        didSet {
+            updateViewportDimensions()
             needsDisplay = true
         }
     }
@@ -38,10 +46,12 @@ final class ImageCanvasView: NSView {
             session: PixelMoveSession,
             startingOffset: PixelOffset
         )
+        case pan(startPoint: CGPoint, startingOffset: CGPoint)
     }
 
     private let resizeHandleSize: CGFloat = 8
     private var dragOperation: DragOperation?
+    private var spacebarIsDown = false
     private var lastAppliedSelectionRestoreVersion = 0
     private var floatingPixelMove: PixelMoveSession? {
         editableImage?.floatingPixelMove
@@ -55,16 +65,43 @@ final class ImageCanvasView: NSView {
     }
 
     private var displayGeometry: ImageDisplayGeometry? {
-        guard image != nil, let imagePixelSize else {
+        guard image != nil else {
             return nil
         }
+        return viewport?.geometry
+    }
 
-        return ImageDisplayGeometry(
-            canvasWidth: bounds.width,
-            canvasHeight: bounds.height,
-            imageWidth: imagePixelSize.width,
-            imageHeight: imagePixelSize.height
-        )
+    override var acceptsFirstResponder: Bool { true }
+
+    override func layout() {
+        super.layout()
+        updateViewportDimensions()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 {
+            spacebarIsDown = true
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 {
+            spacebarIsDown = false
+            return
+        }
+        super.keyUp(with: event)
+    }
+
+    private func updateViewportDimensions() {
+        guard let viewport, let imagePixelSize,
+              bounds.width > 0, bounds.height > 0,
+              imagePixelSize.width > 0, imagePixelSize.height > 0 else {
+            return
+        }
+        viewport.updateCanvasSize(width: bounds.width, height: bounds.height)
+        viewport.updateImageSize(width: imagePixelSize.width, height: imagePixelSize.height)
     }
 
     /// Applies a pending undo/redo outline restore once for the current editable image.
@@ -165,12 +202,18 @@ final class ImageCanvasView: NSView {
     
     override func mouseDown(with event: NSEvent) {
         dragOperation = nil
+        window?.makeFirstResponder(self)
+        let canvasPoint = convert(event.locationInWindow, from: nil)
+        if spacebarIsDown, let viewport {
+            dragOperation = .pan(startPoint: canvasPoint, startingOffset: viewport.panOffset)
+            return
+        }
+
         guard let geometry = displayGeometry else {
             dragOperation = nil
             return
         }
 
-        let canvasPoint = convert(event.locationInWindow, from: nil)
         guard let imagePoint = geometry.imagePoint(fromCanvasPoint: canvasPoint) else {
             dragOperation = nil
             return
@@ -223,11 +266,22 @@ final class ImageCanvasView: NSView {
     }
     
     override func mouseDragged(with event: NSEvent) {
+        let canvasPoint = convert(event.locationInWindow, from: nil)
+        if case let .pan(startPoint, startingOffset) = dragOperation {
+            viewport?.setPanOffset(
+                CGPoint(
+                    x: startingOffset.x + canvasPoint.x - startPoint.x,
+                    y: startingOffset.y + canvasPoint.y - startPoint.y
+                )
+            )
+            needsDisplay = true
+            return
+        }
+
         guard let geometry = displayGeometry else {
             return
         }
 
-        let canvasPoint = convert(event.locationInWindow, from: nil)
         guard let imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint) else {
             return
         }
@@ -240,6 +294,19 @@ final class ImageCanvasView: NSView {
     }
     
     override func mouseUp(with event: NSEvent) {
+        let canvasPoint = convert(event.locationInWindow, from: nil)
+        if case let .pan(startPoint, startingOffset) = dragOperation {
+            viewport?.setPanOffset(
+                CGPoint(
+                    x: startingOffset.x + canvasPoint.x - startPoint.x,
+                    y: startingOffset.y + canvasPoint.y - startPoint.y
+                )
+            )
+            dragOperation = nil
+            needsDisplay = true
+            return
+        }
+
         guard let geometry = displayGeometry else {
             dragOperation = nil
             return
@@ -252,7 +319,6 @@ final class ImageCanvasView: NSView {
             isPixelMove = false
         }
 
-        let canvasPoint = convert(event.locationInWindow, from: nil)
         if let imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint) {
             updateSelection(
                 to: imagePoint,
@@ -332,6 +398,8 @@ final class ImageCanvasView: NSView {
                 clampedToImageWidth: geometry.imageWidth,
                 height: geometry.imageHeight
             )
+        case .pan:
+            return
         }
 
         needsDisplay = true
