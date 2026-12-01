@@ -21,6 +21,7 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.image = document?.image
         nsView.imagePixelSize = document?.pixelSize
         nsView.editableImage = editableImage
+        nsView.applySelectionRestoreIfNeeded()
         nsView.tool = tool
     }
     

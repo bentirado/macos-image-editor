@@ -20,6 +20,7 @@ final class ImageCanvasView: NSView {
             if oldValue !== editableImage {
                 selectionManager.clearSelection()
                 dragOperation = nil
+                lastAppliedSelectionRestoreVersion = editableImage?.selectionRestoreVersion ?? 0
             }
             needsDisplay = true
         }
@@ -41,6 +42,7 @@ final class ImageCanvasView: NSView {
 
     private let resizeHandleSize: CGFloat = 8
     private var dragOperation: DragOperation?
+    private var lastAppliedSelectionRestoreVersion = 0
     private var floatingPixelMove: PixelMoveSession? {
         editableImage?.floatingPixelMove
     }
@@ -63,6 +65,19 @@ final class ImageCanvasView: NSView {
             imageWidth: imagePixelSize.width,
             imageHeight: imagePixelSize.height
         )
+    }
+
+    /// Applies a pending undo/redo outline restore once for the current editable image.
+    func applySelectionRestoreIfNeeded() {
+        guard let editableImage,
+              editableImage.selectionRestoreVersion != lastAppliedSelectionRestoreVersion else {
+            return
+        }
+
+        lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
+        dragOperation = nil
+        selectionManager.restoreSelection(editableImage.selectionAfterHistoryAction)
+        needsDisplay = true
     }
     
     override func draw(_ dirtyRect: NSRect) {

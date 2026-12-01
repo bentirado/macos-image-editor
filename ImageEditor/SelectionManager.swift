@@ -52,6 +52,11 @@ final class SelectionManager {
     func clearSelection() {
         selection = nil
     }
+
+    /// Replaces the current outline with the pixel bounds restored by history.
+    func restoreSelection(_ selection: Selection?) {
+        self.selection = selection
+    }
     
     func resizeSelection(
         toWidth newWidth: Double,

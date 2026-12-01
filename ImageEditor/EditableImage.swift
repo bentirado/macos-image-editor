@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 
 /// The actual pixel displacement applied to an image region.
 struct PixelOffset: Equatable {
@@ -27,6 +28,18 @@ final class PixelMoveSession {
     private let imageWidth: Int
     private let imageHeight: Int
     private(set) var offset = PixelOffset(x: 0, y: 0)
+
+    /// Estimated bytes retained by undo, including the old destination region.
+    var undoMemoryCostInBytes: Int {
+        let (regionBytes, regionOverflow) = pixelRegion.bytesPerPlane.multipliedReportingOverflow(
+            by: pixelRegion.numberOfPlanes
+        )
+        let (entryBytes, entryOverflow) = regionBytes.multipliedReportingOverflow(by: 2)
+        guard !regionOverflow, !entryOverflow, regionBytes > 0 else {
+            return Int.max
+        }
+        return entryBytes
+    }
 
     var destinationRectangle: PixelRectangle {
         PixelRectangle(
@@ -66,10 +79,22 @@ final class PixelMoveSession {
 }
 
 /// Owns an editable bitmap copy so pixel operations can leave the source image untouched.
+@Observable
 final class EditableImage {
     private(set) var bitmap: NSBitmapImageRep
     private var imageWrapper: NSImage
     private(set) var floatingPixelMove: PixelMoveSession?
+    @ObservationIgnored
+    private let pixelMoveHistory = PixelMoveUndoHistory()
+
+    /// Increments after pixel state or floating-preview state changes.
+    private(set) var revision = 0
+
+    /// Selection bounds requested by the latest undo or redo action.
+    private(set) var selectionAfterHistoryAction: Selection?
+
+    /// Increments once for each selection restore request for the canvas to consume.
+    private(set) var selectionRestoreVersion = 0
 
     /// A display-ready wrapper around the current editable bitmap.
     var nsImage: NSImage { imageWrapper }
@@ -84,6 +109,18 @@ final class EditableImage {
 
     var pixelSize: CGSize {
         CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+    }
+
+    /// Whether the current state supports undo, including canceling a floating preview.
+    var canUndoPixelMove: Bool {
+        _ = revision
+        return floatingPixelMove != nil || pixelMoveHistory.canUndo
+    }
+
+    /// Whether a committed pixel move can be redone in the current state.
+    var canRedoPixelMove: Bool {
+        _ = revision
+        return floatingPixelMove == nil && pixelMoveHistory.canRedo
     }
 
     /// Moves a selected pixel region, clears its source, and keeps the full
@@ -134,23 +171,21 @@ final class EditableImage {
             return nil
         }
 
-        let sourceRectangle = PixelRectangle(
-            x: sourceX,
-            y: sourceY,
-            width: regionWidth,
-            height: regionHeight
-        )
-        guard let pixelRegion = makePixelRegion(from: bitmap, rectangle: sourceRectangle),
-              clearPixelRegion(sourceRectangle),
-              copyPixelRegion(
-                from: pixelRegion,
-                toX: sourceX + offset.x,
-                y: sourceY + offset.y
-              ) else {
+        let sourceRectangle = PixelRectangle(x: sourceX, y: sourceY, width: regionWidth, height: regionHeight)
+        guard let pixelRegion = makePixelRegion(from: bitmap, rectangle: sourceRectangle) else {
             return nil
         }
-
-        refreshImageWrapper()
+        let session = PixelMoveSession(
+            sourceSelection: selection,
+            sourceRectangle: sourceRectangle,
+            pixelRegion: pixelRegion,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight
+        )
+        session.setOffset(byX: offset.x, byY: offset.y)
+        guard commitPixelMove(session) else {
+            return nil
+        }
         return offset
     }
 
@@ -175,6 +210,7 @@ final class EditableImage {
     /// Keeps a completed move floating so it can be repositioned after the drop.
     func setFloatingPixelMove(_ session: PixelMoveSession?) {
         floatingPixelMove = session
+        revision += 1
     }
 
     /// Commits the floating pixels into the bitmap, ending the move session.
@@ -186,16 +222,67 @@ final class EditableImage {
 
         let offset = floatingPixelMove.offset
         if offset != PixelOffset(x: 0, y: 0) {
-            guard movePixels(
-                in: floatingPixelMove.sourceSelection,
-                byX: offset.x,
-                byY: offset.y
-            ) != nil else {
+            guard commitPixelMove(floatingPixelMove) else {
                 return false
             }
         }
 
         self.floatingPixelMove = nil
+        revision += 1
+        return true
+    }
+
+    /// Undoes the latest committed pixel move, or cancels a floating preview first.
+    @discardableResult
+    func undoPixelMove() -> Bool {
+        if let session = floatingPixelMove {
+            let sourceRectangle = session.sourceRectangle
+            self.floatingPixelMove = nil
+            publishSelectionRestore(for: sourceRectangle)
+            revision += 1
+            return true
+        }
+
+        guard let entry = pixelMoveHistory.nextUndo,
+              let previousDestinationPixels = entry.previousDestinationPixels,
+              copyPixelRegion(
+                from: entry.sourcePixels,
+                toX: entry.sourceRectangle.x,
+                y: entry.sourceRectangle.y
+              ),
+              copyPixelRegion(
+                from: previousDestinationPixels,
+                toX: entry.destinationRectangle.x,
+                y: entry.destinationRectangle.y
+              ) else {
+            return false
+        }
+
+        pixelMoveHistory.didUndo()
+        publishSelectionRestore(for: entry.sourceRectangle)
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    /// Redoes the latest undone pixel move unless a floating preview is active.
+    @discardableResult
+    func redoPixelMove() -> Bool {
+        guard floatingPixelMove == nil,
+              let entry = pixelMoveHistory.nextRedo,
+              clearPixelRegion(entry.sourceRectangle),
+              copyPixelRegion(
+                from: entry.sourcePixels,
+                toX: entry.destinationRectangle.x,
+                y: entry.destinationRectangle.y
+              ) else {
+            return false
+        }
+
+        pixelMoveHistory.didRedo()
+        publishSelectionRestore(for: entry.destinationRectangle)
+        refreshImageWrapper()
+        revision += 1
         return true
     }
 
@@ -451,6 +538,61 @@ final class EditableImage {
             }
             return true
         }
+    }
+
+    /// Applies a captured move and records the destination pixels needed to undo it.
+    private func commitPixelMove(_ session: PixelMoveSession) -> Bool {
+        guard session.offset != PixelOffset(x: 0, y: 0),
+              bitmap.hasAlpha else {
+            return false
+        }
+
+        let source = session.sourceRectangle
+        let destination = session.destinationRectangle
+        guard destination.x >= 0,
+              destination.y >= 0,
+              destination.maxX <= bitmap.pixelsWide,
+              destination.maxY <= bitmap.pixelsHigh else {
+            return false
+        }
+
+        let previousDestinationPixels = makePixelRegion(from: bitmap, rectangle: destination)
+        guard clearPixelRegion(source),
+              copyPixelRegion(from: session.pixelRegion, toX: destination.x, y: destination.y) else {
+            pixelMoveHistory.clear()
+            return false
+        }
+
+        if let previousDestinationPixels {
+            pixelMoveHistory.record(
+                session,
+                previousDestinationPixels: previousDestinationPixels
+            )
+        } else {
+            pixelMoveHistory.clear()
+        }
+
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    private func publishSelectionRestore(for rectangle: PixelRectangle) {
+        guard let geometry = SelectionGeometry(
+            width: Double(rectangle.width),
+            height: Double(rectangle.height)
+        ) else {
+            selectionAfterHistoryAction = nil
+            selectionRestoreVersion += 1
+            return
+        }
+
+        selectionAfterHistoryAction = Selection(
+            x: Double(rectangle.x),
+            y: Double(rectangle.y),
+            geometry: geometry
+        )
+        selectionRestoreVersion += 1
     }
 
     private func refreshImageWrapper() {

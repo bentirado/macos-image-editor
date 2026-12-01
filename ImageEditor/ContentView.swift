@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var saveError: String?
 
     var body: some View {
+        let _ = editableImage?.revision
         VStack(spacing: 0) {
 
             HStack {
@@ -89,6 +90,7 @@ struct ContentView: View {
         } message: {
             Text(saveError ?? "The image could not be saved.")
         }
+        .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
     }
 
     private func saveEditableImageAsPNG() {

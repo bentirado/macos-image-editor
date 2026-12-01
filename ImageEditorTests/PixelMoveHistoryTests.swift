@@ -1,0 +1,321 @@
+import AppKit
+import XCTest
+@testable import ImageEditor
+
+/// Tests undo and redo behavior for committed and floating pixel moves.
+final class PixelMoveHistoryTests: XCTestCase {
+
+    /// Verifies undo and redo restore both the source and an overwritten destination.
+    func testUndoAndRedoRestoreCommittedMovePixels() throws {
+        let editableImage = try makeEditableImage(width: 4, height: 1)
+        let red = color(red: 1, green: 0, blue: 0)
+        let green = color(red: 0, green: 1, blue: 0)
+        let blue = color(red: 0, green: 0, blue: 1)
+        editableImage.bitmap.setColor(red, atX: 0, y: 0)
+        editableImage.bitmap.setColor(green, atX: 1, y: 0)
+        editableImage.bitmap.setColor(blue, atX: 2, y: 0)
+        let originalSource = try pixelSamples(editableImage.bitmap, x: 0, y: 0)
+        let originalDestination = try pixelSamples(editableImage.bitmap, x: 2, y: 0)
+        let transparentPixel = try pixelSamples(editableImage.bitmap, x: 3, y: 0)
+
+        try commitMove(editableImage, fromX: 0, width: 1, byX: 2)
+
+        assertSamplesEqual(transparentPixel, actual: try pixelSamples(editableImage.bitmap, x: 0, y: 0))
+        assertSamplesEqual(originalSource, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+        XCTAssertTrue(editableImage.undoPixelMove())
+        assertSamplesEqual(originalSource, actual: try pixelSamples(editableImage.bitmap, x: 0, y: 0))
+        assertSamplesEqual(originalDestination, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+
+        XCTAssertTrue(editableImage.redoPixelMove())
+        assertSamplesEqual(transparentPixel, actual: try pixelSamples(editableImage.bitmap, x: 0, y: 0))
+        assertSamplesEqual(originalSource, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+    }
+
+    /// Verifies undo cancels an uncommitted preview without making it redoable or consuming older history.
+    func testUndoCancelsFloatingPreviewWithoutChangingCommittedHistory() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let red = color(red: 1, green: 0, blue: 0)
+        let green = color(red: 0, green: 1, blue: 0)
+        editableImage.bitmap.setColor(red, atX: 0, y: 0)
+        editableImage.bitmap.setColor(green, atX: 1, y: 0)
+        let originalState = try (0..<3).map { x in
+            try pixelSamples(editableImage.bitmap, x: x, y: 0)
+        }
+        try commitMove(editableImage, fromX: 0, width: 1, byX: 1)
+        let committedState = try (0..<3).map { x in
+            try pixelSamples(editableImage.bitmap, x: x, y: 0)
+        }
+
+        let floatingSession = try makeMoveSession(editableImage, fromX: 1, width: 1, byX: 1)
+        editableImage.setFloatingPixelMove(floatingSession)
+
+        XCTAssertTrue(editableImage.undoPixelMove())
+        XCTAssertNil(editableImage.floatingPixelMove)
+        XCTAssertFalse(editableImage.redoPixelMove())
+        for x in 0..<3 {
+            assertSamplesEqual(committedState[x], actual: try pixelSamples(editableImage.bitmap, x: x, y: 0))
+        }
+
+        // The earlier committed move is still the next undoable action.
+        XCTAssertTrue(editableImage.undoPixelMove())
+        for x in 0..<3 {
+            assertSamplesEqual(originalState[x], actual: try pixelSamples(editableImage.bitmap, x: x, y: 0))
+        }
+        XCTAssertTrue(editableImage.redoPixelMove())
+        for x in 0..<3 {
+            assertSamplesEqual(committedState[x], actual: try pixelSamples(editableImage.bitmap, x: x, y: 0))
+        }
+    }
+
+    /// Verifies a floating move enters undo history when committed.
+    func testCommittedFloatingMoveEntersUndoHistory() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let red = color(red: 1, green: 0, blue: 0)
+        editableImage.bitmap.setColor(red, atX: 0, y: 0)
+        let originalSource = try pixelSamples(editableImage.bitmap, x: 0, y: 0)
+        let transparentPixel = try pixelSamples(editableImage.bitmap, x: 1, y: 0)
+        let session = try makeMoveSession(editableImage, fromX: 0, width: 1, byX: 2)
+        editableImage.setFloatingPixelMove(session)
+
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+        XCTAssertNil(editableImage.floatingPixelMove)
+        assertSamplesEqual(transparentPixel, actual: try pixelSamples(editableImage.bitmap, x: 0, y: 0))
+        assertSamplesEqual(originalSource, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+        XCTAssertTrue(editableImage.undoPixelMove())
+        assertSamplesEqual(originalSource, actual: try pixelSamples(editableImage.bitmap, x: 0, y: 0))
+        assertSamplesEqual(transparentPixel, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+    }
+
+    /// Verifies committed undo and redo expose integer-pixel outline bounds for the restored region.
+    func testUndoAndRedoExposeOutlineBoundsForRestoredPixels() throws {
+        let editableImage = try makeEditableImage(width: 5, height: 1)
+        let selection = Selection(
+            x: 0.25,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1.5, height: 1))
+        )
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: 2, byY: 0)
+        editableImage.setFloatingPixelMove(session)
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+
+        let revisionBeforeUndo = editableImage.revision
+        XCTAssertTrue(editableImage.undoPixelMove())
+        XCTAssertGreaterThan(editableImage.revision, revisionBeforeUndo)
+        assertOutline(editableImage.selectionAfterHistoryAction, x: 0, y: 0, width: 2, height: 1)
+
+        let revisionBeforeRedo = editableImage.revision
+        XCTAssertTrue(editableImage.redoPixelMove())
+        XCTAssertGreaterThan(editableImage.revision, revisionBeforeRedo)
+        assertOutline(editableImage.selectionAfterHistoryAction, x: 2, y: 0, width: 2, height: 1)
+    }
+
+    /// Verifies canceling a floating preview exposes the source pixel rectangle for the outline.
+    func testUndoFloatingPreviewExposesSourcePixelBounds() throws {
+        let editableImage = try makeEditableImage(width: 5, height: 1)
+        let selection = Selection(
+            x: 1.25,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1.5, height: 1))
+        )
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: 2, byY: 0)
+        editableImage.setFloatingPixelMove(session)
+
+        let revisionBeforeUndo = editableImage.revision
+        XCTAssertTrue(editableImage.undoPixelMove())
+        XCTAssertGreaterThan(editableImage.revision, revisionBeforeUndo)
+        assertOutline(editableImage.selectionAfterHistoryAction, x: 1, y: 0, width: 2, height: 1)
+    }
+
+    /// Verifies multiple moves undo in reverse order and redo in their original order.
+    func testRepeatedCommittedMovesUndoAndRedoInOrder() throws {
+        let editableImage = try makeEditableImage(width: 5, height: 1)
+        let red = color(red: 1, green: 0, blue: 0)
+        let green = color(red: 0, green: 1, blue: 0)
+        editableImage.bitmap.setColor(red, atX: 0, y: 0)
+        editableImage.bitmap.setColor(green, atX: 1, y: 0)
+        let originalRed = try pixelSamples(editableImage.bitmap, x: 0, y: 0)
+        let originalGreen = try pixelSamples(editableImage.bitmap, x: 1, y: 0)
+        let transparentPixel = try pixelSamples(editableImage.bitmap, x: 4, y: 0)
+
+        try commitMove(editableImage, fromX: 0, width: 1, byX: 2)
+        try commitMove(editableImage, fromX: 1, width: 1, byX: 2)
+
+        assertSamplesEqual(originalRed, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+        assertSamplesEqual(originalGreen, actual: try pixelSamples(editableImage.bitmap, x: 3, y: 0))
+
+        XCTAssertTrue(editableImage.undoPixelMove())
+        assertSamplesEqual(originalGreen, actual: try pixelSamples(editableImage.bitmap, x: 1, y: 0))
+        assertSamplesEqual(transparentPixel, actual: try pixelSamples(editableImage.bitmap, x: 3, y: 0))
+        XCTAssertTrue(editableImage.undoPixelMove())
+        assertSamplesEqual(originalRed, actual: try pixelSamples(editableImage.bitmap, x: 0, y: 0))
+        assertSamplesEqual(transparentPixel, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+
+        XCTAssertTrue(editableImage.redoPixelMove())
+        assertSamplesEqual(originalRed, actual: try pixelSamples(editableImage.bitmap, x: 2, y: 0))
+        XCTAssertTrue(editableImage.redoPixelMove())
+        assertSamplesEqual(originalGreen, actual: try pixelSamples(editableImage.bitmap, x: 3, y: 0))
+    }
+
+    /// Verifies a new committed move after undo clears the redo branch.
+    func testNewCommittedMoveInvalidatesRedoHistory() throws {
+        let editableImage = try makeEditableImage(width: 5, height: 1)
+        editableImage.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        editableImage.bitmap.setColor(color(red: 0, green: 1, blue: 0), atX: 1, y: 0)
+        let originalGreen = try pixelSamples(editableImage.bitmap, x: 1, y: 0)
+
+        try commitMove(editableImage, fromX: 0, width: 1, byX: 2)
+        XCTAssertTrue(editableImage.undoPixelMove())
+        try commitMove(editableImage, fromX: 1, width: 1, byX: 3)
+
+        XCTAssertFalse(editableImage.redoPixelMove())
+        assertSamplesEqual(originalGreen, actual: try pixelSamples(editableImage.bitmap, x: 4, y: 0))
+    }
+
+    /// Verifies zero-offset and boundary-clamped moves do not create undo entries.
+    func testNoOpAndBoundaryClampedMovesDoNotEnterHistory() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 1)
+        editableImage.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+
+        let zeroOffsetSession = try makeMoveSession(editableImage, fromX: 0, width: 1, byX: 0)
+        editableImage.setFloatingPixelMove(zeroOffsetSession)
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+        XCTAssertFalse(editableImage.undoPixelMove())
+
+        let clampedSession = try makeMoveSession(editableImage, fromX: 0, width: 1, byX: -20)
+        XCTAssertEqual(clampedSession.offset, PixelOffset(x: 0, y: 0))
+        editableImage.setFloatingPixelMove(clampedSession)
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+        XCTAssertFalse(editableImage.undoPixelMove())
+    }
+
+    /// Verifies history trimming stays within its configured budget, including oversized moves.
+    func testUndoHistoryRemainsWithinMemoryBudget() throws {
+        let editableImage = try makeEditableImage(width: 8, height: 2)
+        let first = try makeMoveSession(editableImage, fromX: 0, width: 1, byX: 1)
+        let second = try makeMoveSession(editableImage, fromX: 1, width: 1, byX: 1)
+        let third = try makeMoveSession(editableImage, fromX: 2, width: 1, byX: 1)
+        let oversized = try makeMoveSession(editableImage, fromX: 3, width: 4, byX: 1)
+        let perMoveCost = first.undoMemoryCostInBytes
+        let history = PixelMoveUndoHistory(memoryLimitInBytes: perMoveCost * 2)
+
+        history.record(first)
+        history.record(second)
+        history.record(third)
+
+        XCTAssertLessThanOrEqual(history.retainedMemoryInBytes, perMoveCost * 2)
+        XCTAssertEqual(history.undoCount, 2)
+
+        let oversizedHistory = PixelMoveUndoHistory(memoryLimitInBytes: perMoveCost - 1)
+        history.didUndo()
+        XCTAssertTrue(history.canRedo)
+        history.record(oversized)
+        XCTAssertFalse(history.canRedo)
+        XCTAssertLessThanOrEqual(history.retainedMemoryInBytes, perMoveCost * 2)
+
+        oversizedHistory.record(oversized)
+        XCTAssertLessThanOrEqual(oversizedHistory.retainedMemoryInBytes, perMoveCost - 1)
+        XCTAssertEqual(oversizedHistory.undoCount, 0)
+    }
+
+    private func makeEditableImage(width: Int, height: Int) throws -> EditableImage {
+        let image = NSImage(size: NSSize(width: width, height: height))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        bitmap.size = image.size
+        for y in 0..<height {
+            for x in 0..<width {
+                bitmap.setColor(.clear, atX: x, y: y)
+            }
+        }
+        image.addRepresentation(bitmap)
+        let document = ImageDocument(
+            image: image,
+            sourceURL: URL(fileURLWithPath: "/tmp/pixel-move-history-test.png")
+        )
+        return try XCTUnwrap(EditableImage(document: document))
+    }
+
+    private func makeMoveSession(
+        _ editableImage: EditableImage,
+        fromX x: Double,
+        width: Double,
+        byX offsetX: Int
+    ) throws -> PixelMoveSession {
+        let selection = Selection(
+            x: x,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: width, height: 1))
+        )
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        session.setOffset(byX: offsetX, byY: 0)
+        return session
+    }
+
+    private func commitMove(
+        _ editableImage: EditableImage,
+        fromX x: Double,
+        width: Double,
+        byX offsetX: Int
+    ) throws {
+        let session = try makeMoveSession(editableImage, fromX: x, width: width, byX: offsetX)
+        editableImage.setFloatingPixelMove(session)
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+    }
+
+    private func color(red: CGFloat, green: CGFloat, blue: CGFloat) -> NSColor {
+        NSColor(calibratedRed: red, green: green, blue: blue, alpha: 1)
+    }
+
+    private func pixelSamples(_ bitmap: NSBitmapImageRep, x: Int, y: Int) throws -> [Int] {
+        var samples = [Int](repeating: 0, count: bitmap.samplesPerPixel)
+        try samples.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else {
+                XCTFail("Expected pixel sample storage")
+                return
+            }
+            bitmap.getPixel(baseAddress, atX: x, y: y)
+        }
+        return samples
+    }
+
+    private func assertSamplesEqual(
+        _ expected: [Int],
+        actual: [Int],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual, expected, file: file, line: line)
+    }
+
+    private func assertOutline(
+        _ selection: Selection?,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let selection else {
+            XCTFail("Expected a selection outline after the history action", file: file, line: line)
+            return
+        }
+
+        XCTAssertEqual(selection.x, Double(x), file: file, line: line)
+        XCTAssertEqual(selection.y, Double(y), file: file, line: line)
+        XCTAssertEqual(selection.geometry.width, Double(width), file: file, line: line)
+        XCTAssertEqual(selection.geometry.height, Double(height), file: file, line: line)
+    }
+}
