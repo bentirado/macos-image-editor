@@ -1,6 +1,9 @@
 import SwiftUI
 
 @main struct MyApp: App {
+    @NSApplicationDelegateAdaptor(UnsavedChangesApplicationDelegate.self)
+    private var appDelegate
+
     var body: some Scene {
         WindowGroup {
             ContentView()

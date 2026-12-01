@@ -110,6 +110,14 @@ struct ContentView: View {
             Text(saveError ?? "The image could not be saved.")
         }
         .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
+        .background {
+            UnsavedChangesExitGuard(
+                hasUnsavedChanges: { editableImage?.hasUnsavedChanges == true },
+                requestWindowClose: { requestExit(.windowClose) },
+                requestApplicationQuit: { requestExit(.applicationQuit) }
+            )
+            .frame(width: 0, height: 0)
+        }
     }
 
     private func saveEditableImageAsPNG() -> OpenImageReplacementPolicy.SaveOutcome {
@@ -204,5 +212,67 @@ struct ContentView: View {
             choice: choice,
             saveOutcome: saveOutcome
         )
+    }
+
+    private enum ExitRequest {
+        case windowClose
+        case applicationQuit
+    }
+
+    private func requestExit(_ exitRequest: ExitRequest) -> Bool {
+        let hasUnsavedChanges = editableImage?.hasUnsavedChanges == true
+        guard hasUnsavedChanges else {
+            switch exitRequest {
+            case .windowClose:
+                return UnsavedChangesExitPolicy.shouldCloseWindow(
+                    hasUnsavedChanges: false,
+                    choice: nil
+                )
+            case .applicationQuit:
+                return UnsavedChangesExitPolicy.shouldQuitApplication(
+                    hasUnsavedChanges: false,
+                    choice: nil
+                )
+            }
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        switch exitRequest {
+        case .windowClose:
+            alert.messageText = "Save changes before closing this window?"
+        case .applicationQuit:
+            alert.messageText = "Save changes before quitting ImageEditor?"
+        }
+        alert.informativeText = "Your edits to this image have not been saved."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+
+        let choice: OpenImageReplacementPolicy.Choice
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            choice = .save
+        case .alertSecondButtonReturn:
+            choice = .discard
+        default:
+            choice = .cancel
+        }
+
+        let saveOutcome = choice == .save ? saveEditableImageAsPNG() : nil
+        switch exitRequest {
+        case .windowClose:
+            return UnsavedChangesExitPolicy.shouldCloseWindow(
+                hasUnsavedChanges: true,
+                choice: choice,
+                saveOutcome: saveOutcome
+            )
+        case .applicationQuit:
+            return UnsavedChangesExitPolicy.shouldQuitApplication(
+                hasUnsavedChanges: true,
+                choice: choice,
+                saveOutcome: saveOutcome
+            )
+        }
     }
 }
