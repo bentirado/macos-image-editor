@@ -26,7 +26,7 @@ final class ImageCanvasView: NSView {
     var editableImage: EditableImage? {
         didSet {
             if oldValue !== editableImage {
-                selectionManager.clearSelection()
+                clearSelection()
                 dragOperation = nil
                 lastAppliedSelectionRestoreVersion = editableImage?.selectionRestoreVersion ?? 0
             }
@@ -55,6 +55,41 @@ final class ImageCanvasView: NSView {
     private var lastAppliedSelectionRestoreVersion = 0
     private var floatingPixelMove: PixelMoveSession? {
         editableImage?.floatingPixelMove
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureAccessibility()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureAccessibility()
+    }
+
+    private func configureAccessibility() {
+        setAccessibilityElement(true)
+        setAccessibilityEnabled(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Image canvas")
+        setAccessibilityIdentifier("image-canvas")
+    }
+
+    override func accessibilityValue() -> Any? {
+        guard let selection = selectionManager.selection else {
+            return "No selection"
+        }
+        return "x=\(Int(selection.x.rounded())),y=\(Int(selection.y.rounded())),width=\(Int(selection.geometry.width.rounded())),height=\(Int(selection.geometry.height.rounded()))"
+    }
+
+    /// Notifies accessibility clients after any selection outline state change.
+    private func notifySelectionValueChanged() {
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    private func clearSelection() {
+        selectionManager.clearSelection()
+        notifySelectionValueChanged()
     }
 
     private var pixelMovePreview: PixelMoveSession? {
@@ -114,6 +149,7 @@ final class ImageCanvasView: NSView {
         lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
         dragOperation = nil
         selectionManager.restoreSelection(editableImage.selectionAfterHistoryAction)
+        notifySelectionValueChanged()
         needsDisplay = true
     }
     
@@ -241,7 +277,7 @@ final class ImageCanvasView: NSView {
             guard editableImage?.commitFloatingPixelMove() == true else {
                 return
             }
-            selectionManager.clearSelection()
+            clearSelection()
             dragOperation = .create(startPoint: imagePoint)
             needsDisplay = true
             return
@@ -256,7 +292,7 @@ final class ImageCanvasView: NSView {
                     selectionOrigin: CGPoint(x: selection.x, y: selection.y)
                 )
             } else {
-                selectionManager.clearSelection()
+                clearSelection()
                 needsDisplay = true
                 dragOperation = .create(startPoint: imagePoint)
             }
@@ -402,6 +438,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
+        notifySelectionValueChanged()
         needsDisplay = true
     }
 

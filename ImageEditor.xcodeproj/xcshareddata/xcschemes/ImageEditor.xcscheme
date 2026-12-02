@@ -20,6 +20,19 @@
                ReferencedContainer = "container:ImageEditor.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+      <BuildActionEntry
+         buildForTesting = "YES"
+         buildForRunning = "NO"
+         buildForProfiling = "NO"
+         buildForArchiving = "NO"
+         buildForAnalyzing = "NO">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "04F03EF1B7B24D1094C7F210"
+            BuildableName = "ImageEditorUITests.xctest"
+            ReferencedContainer = "container:ImageEditor.xcodeproj">
+         </BuildableReference>
+      </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -27,7 +40,7 @@
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES"
-      shouldAutocreateTestPlan = "YES">
+      shouldAutocreateTestPlan = "NO">
       <Testables>
          <TestableReference
             skipped = "NO"
@@ -36,6 +49,16 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "88E5AEE930A17BB400E63011"
                BuildableName = "ImageEditorTests.xctest"
+               ReferencedContainer = "container:ImageEditor.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "04F03EF1B7B24D1094C7F210"
+               BuildableName = "ImageEditorUITests.xctest"
                ReferencedContainer = "container:ImageEditor.xcodeproj">
             </BuildableReference>
          </TestableReference>

@@ -110,6 +110,11 @@ struct ContentView: View {
             Text(saveError ?? "The image could not be saved.")
         }
         .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
+        .task {
+#if DEBUG
+            loadUITestFixtureIfRequested()
+#endif
+        }
         .background {
             UnsavedChangesExitGuard(
                 hasUnsavedChanges: { editableImage?.hasUnsavedChanges == true },
@@ -160,19 +165,44 @@ struct ContentView: View {
             }
 
             // Replace the document only after loading and editable-copy creation succeed.
-            documentController.open(document)
-            openedDocument = document
-            editableImage = newEditableImage
-            canvasTool = .selection
-            canvasViewport.updateImageSize(
-                width: document.pixelSize.width,
-                height: document.pixelSize.height
-            )
-            canvasViewport.fitToWindow()
+            install(document: document, editableImage: newEditableImage)
         } catch {
             print("Failed to open image: \(error)")
         }
     }
+
+    private func install(document: ImageDocument, editableImage: EditableImage) {
+        documentController.open(document)
+        openedDocument = document
+        self.editableImage = editableImage
+        canvasTool = .selection
+        canvasViewport.updateImageSize(
+            width: document.pixelSize.width,
+            height: document.pixelSize.height
+        )
+        canvasViewport.fitToWindow()
+    }
+
+#if DEBUG
+    /// Loads a deterministic image fixture supplied by UI automation in Debug builds.
+    private func loadUITestFixtureIfRequested() {
+        guard let path = ProcessInfo.processInfo.environment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"],
+              !path.isEmpty else {
+            return
+        }
+
+        do {
+            let document = try ImageLoader.load(from: URL(fileURLWithPath: path))
+            guard let newEditableImage = EditableImage(document: document) else {
+                print("UI test fixture could not be made editable")
+                return
+            }
+            install(document: document, editableImage: newEditableImage)
+        } catch {
+            print("Failed to load UI test fixture: \(error)")
+        }
+    }
+#endif
 
     private func mayReplaceCurrentDocument() -> Bool {
         let hasUnsavedChanges = editableImage?.hasUnsavedChanges == true

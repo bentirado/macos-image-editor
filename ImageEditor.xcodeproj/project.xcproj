@@ -13,12 +13,14 @@
   "files": [
     { "kind": "folder", "path": "ImageEditor", "target-membership": [ "ImageEditor" ] },
     { "kind": "folder", "path": "ImageEditorTests", "target-membership": [ "ImageEditorTests" ] },
+    { "kind": "folder", "path": "ImageEditorUITests", "target-membership": [ "ImageEditorUITests" ] },
     {
       "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/ImageEditor.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/ImageEditorTests.xctest", "id": "88E5AEEA30A17BB400E63011", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/ImageEditorUITests.xctest", "id": "04F03EF1B7B24D1094C7F211", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -66,6 +68,33 @@
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2,7",
+      },
+    }, {
+      "name": "ImageEditorUITests",
+      "id": "04F03EF1B7B24D1094C7F210",
+      "product": "Products/ImageEditorUITests.xctest",
+      "product-type": "bundle.ui-testing",
+      "dependencies": [
+        { "target": "ImageEditor", "platforms": [ "macos" ] },
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "1",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "MACOSX_DEPLOYMENT_TARGET": "27.0",
+        "MARKETING_VERSION": "1.0",
+        "PRODUCT_BUNDLE_IDENTIFIER": "ben.ImageEditorUITests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "auto",
+        "SUPPORTED_PLATFORMS": "macosx",
+        "SWIFT_VERSION": "5.0",
+        "TARGETED_DEVICE_FAMILY": "7",
+        "TEST_TARGET_NAME": "ImageEditor",
       },
     }, {
       "name": "ImageEditorTests",
