@@ -14,6 +14,11 @@ struct ImageCanvas: NSViewRepresentable {
     let tool: CanvasTool
     let viewport: CanvasViewport
     let onSelectionChange: (Selection?) -> Void
+
+    /// Returns dimensions for the image currently displayed, including edits such as crop.
+    static func displayPixelSize(document: ImageDocument?, editableImage: EditableImage?) -> CGSize? {
+        editableImage?.pixelSize ?? document?.pixelSize
+    }
     
     func makeNSView(context: Context) -> ImageCanvasView {
         return ImageCanvasView()
@@ -21,7 +26,7 @@ struct ImageCanvas: NSViewRepresentable {
     
     func updateNSView(_ nsView: ImageCanvasView, context: Context) {
         nsView.image = document?.image
-        nsView.imagePixelSize = document?.pixelSize
+        nsView.imagePixelSize = Self.displayPixelSize(document: document, editableImage: editableImage)
         nsView.editableImage = editableImage
         nsView.viewport = viewport
         nsView.onSelectionChange = onSelectionChange
