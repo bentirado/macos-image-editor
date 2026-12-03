@@ -19,58 +19,87 @@ struct ContentView: View {
         let _ = editableImage?.revision
         VStack(spacing: 0) {
 
-            HStack {
-                Text("Image Editor")
-                    .font(.headline)
-
-                Spacer()
-
-                Picker("Tool", selection: $canvasTool) {
+            HStack(spacing: 8) {
+                Picker("", selection: $canvasTool) {
                     Text("Select").tag(CanvasTool.selection)
                     Text("Move Pixels")
                         .tag(CanvasTool.movePixels)
                         .disabled(editableImage?.supportsPixelMovement != true)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 190)
+                .labelsHidden()
+                .accessibilityLabel("Tool")
+                .accessibilityIdentifier("tool-picker")
+                .frame(width: 160)
+                .padding(6)
+                .background(toolbarGroupBackground)
 
-                Button("−") {
-                    canvasViewport.zoomOut(around: canvasViewport.canvasCenter)
+                toolbarSeparator
+
+                HStack(spacing: 4) {
+                    Button {
+                        canvasViewport.zoomOut(around: canvasViewport.canvasCenter)
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .frame(width: 26, height: 24)
+                    }
+                    .accessibilityLabel("Zoom Out")
+                    .disabled(openedDocument == nil)
+
+                    Text("\(Int((canvasViewport.zoomScale * 100).rounded()))%")
+                        .monospacedDigit()
+                        .frame(minWidth: 42)
+                        .accessibilityLabel("Zoom level")
+
+                    Button {
+                        canvasViewport.zoomIn(around: canvasViewport.canvasCenter)
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                            .frame(width: 26, height: 24)
+                    }
+                    .accessibilityLabel("Zoom In")
+                    .disabled(openedDocument == nil)
+
+                    Button("100%") {
+                        canvasViewport.set100Percent(around: canvasViewport.canvasCenter)
+                    }
+                    .disabled(openedDocument == nil)
+
+                    Button("Fit") {
+                        canvasViewport.fitToWindow()
+                    }
+                    .disabled(openedDocument == nil)
                 }
-                .accessibilityLabel("Zoom Out")
-                .disabled(openedDocument == nil)
+                .buttonStyle(.borderless)
+                .padding(4)
+                .background(toolbarGroupBackground)
 
-                Text("\(Int((canvasViewport.zoomScale * 100).rounded()))%")
-                    .monospacedDigit()
-                    .frame(minWidth: 44)
-                    .accessibilityLabel("Zoom level")
+                toolbarSeparator
 
-                Button("+") {
-                    canvasViewport.zoomIn(around: canvasViewport.canvasCenter)
+                HStack(spacing: 6) {
+                    Button {
+                        _ = saveEditableImageAsPNG()
+                    } label: {
+                        Label("Save As PNG", systemImage: "square.and.arrow.down")
+                    }
+                    .accessibilityLabel("Save As PNG")
+                    .disabled(editableImage == nil)
+
+                    Button {
+                        openImage()
+                    } label: {
+                        Label("Open Image", systemImage: "folder")
+                    }
+                    .accessibilityLabel("Open Image")
                 }
-                .accessibilityLabel("Zoom In")
-                .disabled(openedDocument == nil)
-
-                Button("100%") {
-                    canvasViewport.set100Percent(around: canvasViewport.canvasCenter)
-                }
-                .disabled(openedDocument == nil)
-
-                Button("Fit") {
-                    canvasViewport.fitToWindow()
-                }
-                .disabled(openedDocument == nil)
-
-                Button("Save As PNG") {
-                    _ = saveEditableImageAsPNG()
-                }
-                .disabled(editableImage == nil)
-
-                Button("Open Image") {
-                    openImage()
-                }
+                .buttonStyle(.borderless)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(toolbarGroupBackground)
             }
-            .padding()
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .background(Color(NSColor.windowBackgroundColor))
             .zIndex(1)
 
@@ -124,6 +153,22 @@ struct ContentView: View {
             )
             .frame(width: 0, height: 0)
         }
+    }
+
+    private var toolbarGroupBackground: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color(NSColor.controlBackgroundColor))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            }
+    }
+
+    private var toolbarSeparator: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.12))
+            .frame(width: 1, height: 26)
+            .padding(.horizontal, 2)
     }
 
     private func saveEditableImageAsPNG() -> OpenImageReplacementPolicy.SaveOutcome {

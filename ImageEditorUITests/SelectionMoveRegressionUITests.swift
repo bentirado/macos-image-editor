@@ -5,6 +5,67 @@ import XCTest
 @MainActor
 final class SelectionMoveRegressionUITests: XCTestCase {
 
+    /// Ensures toolbar controls retain accessible names and the redundant content heading stays absent.
+    func testToolbarControlsRemainAccessibleWithoutRedundantHeading() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+
+        let toolPicker = app.descendants(matching: .any)["tool-picker"]
+        let toolPickerExists = toolPicker.waitForExistence(timeout: 5)
+        XCTAssertTrue(toolPickerExists, "The tool picker needs a stable accessibility identifier")
+        if toolPickerExists {
+            XCTAssertEqual(toolPicker.label, "Tool", "The tool picker must retain its accessible name")
+        }
+        let selectOption = app.radioButtons["Select"]
+        let moveOption = app.radioButtons["Move Pixels"]
+        XCTAssertTrue(selectOption.waitForExistence(timeout: 5))
+        XCTAssertTrue(moveOption.waitForExistence(timeout: 5))
+        XCTAssertTrue(moveOption.isEnabled, "The image fixture should enable pixel movement")
+        XCTAssertTrue(app.buttons["Zoom Out"].exists)
+        XCTAssertTrue(app.staticTexts["Zoom level"].exists)
+        XCTAssertTrue(app.buttons["Zoom In"].exists)
+        XCTAssertTrue(app.buttons["100%"].exists)
+        XCTAssertTrue(app.buttons["Fit"].exists)
+        XCTAssertTrue(app.buttons["Save As PNG"].exists)
+        XCTAssertTrue(app.buttons["Open Image"].exists)
+        XCTAssertFalse(app.staticTexts["Image Editor"].exists, "The content should not repeat the app title")
+
+        let toolbarElements = [
+            toolPicker,
+            selectOption,
+            moveOption,
+            app.buttons["Zoom Out"],
+            app.staticTexts["Zoom level"],
+            app.buttons["Zoom In"],
+            app.buttons["100%"],
+            app.buttons["Fit"],
+            app.buttons["Save As PNG"],
+            app.buttons["Open Image"]
+        ]
+        let visibleWindowFrame = window.frame.insetBy(dx: -1, dy: -1)
+        for element in toolbarElements {
+            XCTAssertTrue(element.isHittable, "\(element.label) should be reachable in the toolbar")
+            XCTAssertTrue(
+                visibleWindowFrame.contains(element.frame),
+                "\(element.label) should fit within the window bounds"
+            )
+        }
+    }
+
     /// Verifies a moved region can be followed by a new selection and move.
     func testCanSelectAndMoveAnotherRegionAfterMovingFirstRegion() throws {
         let fixture = try makeFixture()
