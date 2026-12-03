@@ -13,6 +13,7 @@ struct ImageCanvas: NSViewRepresentable {
     let editableImage: EditableImage?
     let tool: CanvasTool
     let viewport: CanvasViewport
+    let onSelectionChange: (Selection?) -> Void
     
     func makeNSView(context: Context) -> ImageCanvasView {
         return ImageCanvasView()
@@ -23,6 +24,7 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.imagePixelSize = document?.pixelSize
         nsView.editableImage = editableImage
         nsView.viewport = viewport
+        nsView.onSelectionChange = onSelectionChange
         nsView.applySelectionRestoreIfNeeded()
         nsView.tool = tool
     }

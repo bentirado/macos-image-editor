@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var editableImage: EditableImage?
     @State private var rememberedSaveDestination: URL?
     @State private var canvasTool: CanvasTool = .selection
+    @State private var canvasSelection: Selection?
     @State private var saveError: String?
     @State private var canvasViewport = CanvasViewport(
         canvasWidth: 1,
@@ -33,6 +34,19 @@ struct ContentView: View {
                 .accessibilityIdentifier("tool-picker")
                 .frame(width: 160)
                 .padding(6)
+                .background(toolbarGroupBackground)
+
+                Button {
+                    guard let editableImage, let canvasSelection else { return }
+                    _ = editableImage.crop(to: canvasSelection)
+                } label: {
+                    Label("Crop", systemImage: "crop")
+                }
+                .accessibilityLabel("Crop to Selection")
+                .disabled(editableImage?.canCrop(to: canvasSelection) != true)
+                .buttonStyle(.borderless)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
                 .background(toolbarGroupBackground)
 
                 toolbarSeparator
@@ -117,7 +131,8 @@ struct ContentView: View {
                 document: openedDocument,
                 editableImage: editableImage,
                 tool: canvasTool,
-                viewport: canvasViewport
+                viewport: canvasViewport,
+                onSelectionChange: { canvasSelection = $0 }
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
@@ -245,6 +260,7 @@ struct ContentView: View {
         documentController.open(document)
         openedDocument = document
         self.editableImage = editableImage
+        canvasSelection = nil
         rememberedSaveDestination = SaveDestinationPolicy.destinationAfterOpeningNewImage()
         canvasTool = .selection
         canvasViewport.updateImageSize(

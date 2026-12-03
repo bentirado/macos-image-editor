@@ -26,13 +26,51 @@ final class PixelMoveUndoRecord {
     }
 }
 
-/// Keeps localized pixel-move history within a strict bitmap-memory budget.
+/// Stores the prior bitmap and bounds needed to undo or redo one crop.
+final class PixelCropUndoRecord {
+    let previousBitmap: NSBitmapImageRep
+    let cropRectangle: PixelRectangle
+    let memoryCostInBytes: Int
+    let beforeStateToken: UUID
+    let afterStateToken: UUID
+
+    init(
+        previousBitmap: NSBitmapImageRep,
+        cropRectangle: PixelRectangle,
+        beforeStateToken: UUID,
+        afterStateToken: UUID
+    ) {
+        self.previousBitmap = previousBitmap
+        self.cropRectangle = cropRectangle
+        let (memoryCost, overflow) = previousBitmap.bytesPerPlane.multipliedReportingOverflow(
+            by: previousBitmap.numberOfPlanes
+        )
+        memoryCostInBytes = overflow || memoryCost <= 0 ? Int.max : memoryCost
+        self.beforeStateToken = beforeStateToken
+        self.afterStateToken = afterStateToken
+    }
+}
+
+/// A chronological image edit that can be undone or redone.
+enum PixelEditUndoRecord {
+    case move(PixelMoveUndoRecord)
+    case crop(PixelCropUndoRecord)
+
+    var memoryCostInBytes: Int {
+        switch self {
+        case let .move(record): record.memoryCostInBytes
+        case let .crop(record): record.memoryCostInBytes
+        }
+    }
+}
+
+/// Keeps image-edit history within a strict bitmap-memory budget.
 final class PixelMoveUndoHistory {
     static let defaultMemoryLimitInBytes = 64 * 1024 * 1024
 
     let memoryLimitInBytes: Int
-    private var undoEntries: [PixelMoveUndoRecord] = []
-    private var redoEntries: [PixelMoveUndoRecord] = []
+    private var undoEntries: [PixelEditUndoRecord] = []
+    private var redoEntries: [PixelEditUndoRecord] = []
 
     var undoCount: Int { undoEntries.count }
     var canUndo: Bool { !undoEntries.isEmpty }
@@ -56,19 +94,35 @@ final class PixelMoveUndoHistory {
         guard session.offset != PixelOffset(x: 0, y: 0) else {
             return
         }
-        redoEntries.removeAll(keepingCapacity: true)
-        let beforeToken = beforeStateToken ?? UUID()
-        let afterToken = afterStateToken ?? UUID()
         let entry = PixelMoveUndoRecord(
             session: session,
             previousDestinationPixels: previousDestinationPixels,
-            beforeStateToken: beforeToken,
-            afterStateToken: afterToken
+            beforeStateToken: beforeStateToken ?? UUID(),
+            afterStateToken: afterStateToken ?? UUID()
         )
+        record(.move(entry))
+    }
 
+    /// Records a crop, retaining the prior bitmap for dimension and pixel restoration.
+    func recordCrop(
+        previousBitmap: NSBitmapImageRep,
+        cropRectangle: PixelRectangle,
+        beforeStateToken: UUID,
+        afterStateToken: UUID
+    ) {
+        let entry = PixelCropUndoRecord(
+            previousBitmap: previousBitmap,
+            cropRectangle: cropRectangle,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )
+        record(.crop(entry))
+    }
+
+    private func record(_ entry: PixelEditUndoRecord) {
+        redoEntries.removeAll(keepingCapacity: true)
         guard entry.memoryCostInBytes <= memoryLimitInBytes else {
-            // An unrecordable edit invalidates older deltas because they may
-            // overlap pixels changed by this operation.
+            // An unrecordable edit invalidates older deltas that may depend on it.
             undoEntries.removeAll(keepingCapacity: true)
             return
         }
@@ -102,10 +156,10 @@ final class PixelMoveUndoHistory {
     }
 
     /// Returns the latest undo record without changing stack state.
-    var nextUndo: PixelMoveUndoRecord? { undoEntries.last }
+    var nextUndo: PixelEditUndoRecord? { undoEntries.last }
 
     /// Returns the latest redo record without changing stack state.
-    var nextRedo: PixelMoveUndoRecord? { redoEntries.last }
+    var nextRedo: PixelEditUndoRecord? { redoEntries.last }
 
     /// Clears both stacks when an edit succeeds but its rollback data cannot be captured.
     func clear() {

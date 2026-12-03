@@ -270,24 +270,29 @@ final class EditableImage {
             return true
         }
 
-        guard let entry = pixelMoveHistory.nextUndo,
-              let previousDestinationPixels = entry.previousDestinationPixels,
-              copyPixelRegion(
-                from: entry.sourcePixels,
-                toX: entry.sourceRectangle.x,
-                y: entry.sourceRectangle.y
-              ),
-              copyPixelRegion(
-                from: previousDestinationPixels,
-                toX: entry.destinationRectangle.x,
-                y: entry.destinationRectangle.y
-              ) else {
+        guard let entry = pixelMoveHistory.nextUndo else {
             return false
         }
 
+        switch entry {
+        case let .move(move):
+            guard let previousDestinationPixels = move.previousDestinationPixels,
+                  copyPixelRegion(from: move.sourcePixels, toX: move.sourceRectangle.x, y: move.sourceRectangle.y),
+                  copyPixelRegion(from: previousDestinationPixels, toX: move.destinationRectangle.x, y: move.destinationRectangle.y) else {
+                return false
+            }
+            committedStateToken = move.beforeStateToken
+            publishSelectionRestore(for: move.sourceRectangle)
+        case let .crop(crop):
+            guard let restoredBitmap = Self.makeBitmapCopy(from: crop.previousBitmap) else {
+                return false
+            }
+            bitmap = restoredBitmap
+            committedStateToken = crop.beforeStateToken
+            publishSelectionRestore(for: crop.cropRectangle)
+        }
+
         pixelMoveHistory.didUndo()
-        committedStateToken = entry.beforeStateToken
-        publishSelectionRestore(for: entry.sourceRectangle)
         refreshImageWrapper()
         revision += 1
         return true
@@ -296,20 +301,61 @@ final class EditableImage {
     /// Redoes the latest undone pixel move unless a floating preview is active.
     @discardableResult
     func redoPixelMove() -> Bool {
-        guard floatingPixelMove == nil,
-              let entry = pixelMoveHistory.nextRedo,
-              clearPixelRegion(entry.sourceRectangle),
-              copyPixelRegion(
-                from: entry.sourcePixels,
-                toX: entry.destinationRectangle.x,
-                y: entry.destinationRectangle.y
-              ) else {
+        guard floatingPixelMove == nil, let entry = pixelMoveHistory.nextRedo else {
             return false
         }
 
+        switch entry {
+        case let .move(move):
+            guard clearPixelRegion(move.sourceRectangle),
+                  copyPixelRegion(from: move.sourcePixels, toX: move.destinationRectangle.x, y: move.destinationRectangle.y) else {
+                return false
+            }
+            committedStateToken = move.afterStateToken
+            publishSelectionRestore(for: move.destinationRectangle)
+        case let .crop(crop):
+            guard let croppedBitmap = makePixelRegion(from: crop.previousBitmap, rectangle: crop.cropRectangle) else {
+                return false
+            }
+            bitmap = croppedBitmap
+            committedStateToken = crop.afterStateToken
+            publishSelectionClear()
+        }
+
         pixelMoveHistory.didRedo()
-        committedStateToken = entry.afterStateToken
-        publishSelectionRestore(for: entry.destinationRectangle)
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    /// Whether a selection can be cropped without discarding pixels outside the image.
+    func canCrop(to selection: Selection?) -> Bool {
+        guard let selection else { return false }
+        return cropPixelRectangle(for: selection) != nil
+    }
+
+    /// Replaces the editable bitmap with the selected pixel bounds and records the prior image for undo.
+    @discardableResult
+    func crop(to selection: Selection) -> Bool {
+        guard let rectangle = cropPixelRectangle(for: selection) else {
+            return false
+        }
+        guard commitFloatingPixelMove(),
+              let croppedBitmap = makePixelRegion(from: bitmap, rectangle: rectangle) else {
+            return false
+        }
+
+        let beforeStateToken = committedStateToken
+        let afterStateToken = UUID()
+        pixelMoveHistory.recordCrop(
+            previousBitmap: bitmap,
+            cropRectangle: rectangle,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )
+        bitmap = croppedBitmap
+        committedStateToken = afterStateToken
+        publishSelectionClear()
         refreshImageWrapper()
         revision += 1
         return true
@@ -358,23 +404,27 @@ final class EditableImage {
 
     /// Creates an independent bitmap snapshot for export without changing the editing state.
     func bitmapCopyForExport() -> NSBitmapImageRep? {
+        Self.makeBitmapCopy(from: bitmap)
+    }
+
+    private static func makeBitmapCopy(from sourceBitmap: NSBitmapImageRep) -> NSBitmapImageRep? {
         guard let copy = NSBitmapImageRep(
             bitmapDataPlanes: nil,
-            pixelsWide: bitmap.pixelsWide,
-            pixelsHigh: bitmap.pixelsHigh,
-            bitsPerSample: bitmap.bitsPerSample,
-            samplesPerPixel: bitmap.samplesPerPixel,
-            hasAlpha: bitmap.hasAlpha,
-            isPlanar: bitmap.isPlanar,
-            colorSpaceName: bitmap.colorSpaceName,
-            bitmapFormat: bitmap.bitmapFormat,
-            bytesPerRow: bitmap.bytesPerRow,
-            bitsPerPixel: bitmap.bitsPerPixel
-        ), Self.copyPixelData(from: bitmap, to: copy) else {
+            pixelsWide: sourceBitmap.pixelsWide,
+            pixelsHigh: sourceBitmap.pixelsHigh,
+            bitsPerSample: sourceBitmap.bitsPerSample,
+            samplesPerPixel: sourceBitmap.samplesPerPixel,
+            hasAlpha: sourceBitmap.hasAlpha,
+            isPlanar: sourceBitmap.isPlanar,
+            colorSpaceName: sourceBitmap.colorSpaceName,
+            bitmapFormat: sourceBitmap.bitmapFormat,
+            bytesPerRow: sourceBitmap.bytesPerRow,
+            bitsPerPixel: sourceBitmap.bitsPerPixel
+        ), Self.copyPixelData(from: sourceBitmap, to: copy) else {
             return nil
         }
 
-        copy.size = bitmap.size
+        copy.size = sourceBitmap.size
         return copy
     }
 
@@ -481,6 +531,24 @@ final class EditableImage {
         }
 
         return PixelRectangle(x: sourceX, y: sourceY, width: width, height: height)
+    }
+
+    /// Uses floor for the origin and ceil for the maximum edges, rejecting any out-of-image bounds.
+    private func cropPixelRectangle(for selection: Selection) -> PixelRectangle? {
+        let maxX = selection.x + selection.geometry.width
+        let maxY = selection.y + selection.geometry.height
+        guard selection.x.isFinite, selection.y.isFinite, maxX.isFinite, maxY.isFinite,
+              selection.x >= 0, selection.y >= 0,
+              maxX <= Double(bitmap.pixelsWide), maxY <= Double(bitmap.pixelsHigh) else {
+            return nil
+        }
+
+        let x = Int(floor(selection.x))
+        let y = Int(floor(selection.y))
+        let edgeX = Int(ceil(maxX))
+        let edgeY = Int(ceil(maxY))
+        guard edgeX > x, edgeY > y else { return nil }
+        return PixelRectangle(x: x, y: y, width: edgeX - x, height: edgeY - y)
     }
 
     private func makePixelRegion(
@@ -643,6 +711,11 @@ final class EditableImage {
             y: Double(rectangle.y),
             geometry: geometry
         )
+        selectionRestoreVersion += 1
+    }
+
+    private func publishSelectionClear() {
+        selectionAfterHistoryAction = nil
         selectionRestoreVersion += 1
     }
 

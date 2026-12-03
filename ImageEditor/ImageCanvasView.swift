@@ -33,6 +33,7 @@ final class ImageCanvasView: NSView {
             needsDisplay = true
         }
     }
+    var onSelectionChange: ((Selection?) -> Void)?
     var tool: CanvasTool = .selection
     
     private let selectionManager = SelectionManager()
@@ -85,6 +86,11 @@ final class ImageCanvasView: NSView {
     /// Notifies accessibility clients after any selection outline state change.
     private func notifySelectionValueChanged() {
         NSAccessibility.post(element: self, notification: .valueChanged)
+        let selection = selectionManager.selection
+        let onSelectionChange = onSelectionChange
+        DispatchQueue.main.async {
+            onSelectionChange?(selection)
+        }
     }
 
     private func clearSelection() {
