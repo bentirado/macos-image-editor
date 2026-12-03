@@ -11,6 +11,7 @@ import SwiftUI
         .commands {
             PixelMoveCommands()
             CanvasToolCommands()
+            SaveCommands()
         }
     }
 }
@@ -23,6 +24,14 @@ private struct CanvasToolBindingFocusedValueKey: FocusedValueKey {
     typealias Value = Binding<CanvasTool>
 }
 
+private struct SaveActionFocusedValueKey: FocusedValueKey {
+    typealias Value = () -> OpenImageReplacementPolicy.SaveOutcome
+}
+
+private struct SaveAsActionFocusedValueKey: FocusedValueKey {
+    typealias Value = () -> OpenImageReplacementPolicy.SaveOutcome
+}
+
 extension FocusedValues {
     var pixelMoveEditableImage: EditableImage? {
         get { self[EditableImageFocusedValueKey.self] }
@@ -32,6 +41,16 @@ extension FocusedValues {
     var canvasToolBinding: Binding<CanvasTool>? {
         get { self[CanvasToolBindingFocusedValueKey.self] }
         set { self[CanvasToolBindingFocusedValueKey.self] = newValue }
+    }
+
+    var saveAction: (() -> OpenImageReplacementPolicy.SaveOutcome)? {
+        get { self[SaveActionFocusedValueKey.self] }
+        set { self[SaveActionFocusedValueKey.self] = newValue }
+    }
+
+    var saveAsAction: (() -> OpenImageReplacementPolicy.SaveOutcome)? {
+        get { self[SaveAsActionFocusedValueKey.self] }
+        set { self[SaveAsActionFocusedValueKey.self] = newValue }
     }
 }
 
@@ -74,6 +93,29 @@ private struct CanvasToolCommands: Commands {
             }
             .keyboardShortcut("m", modifiers: [])
             .disabled(canvasTool == nil || editableImage?.supportsPixelMovement != true)
+        }
+    }
+}
+
+/// Adds Save and Save As commands for the focused image window.
+private struct SaveCommands: Commands {
+    @FocusedValue(\.saveAction) private var saveAction
+    @FocusedValue(\.saveAsAction) private var saveAsAction
+    @FocusedValue(\.pixelMoveEditableImage) private var editableImage
+
+    var body: some Commands {
+        CommandGroup(replacing: .saveItem) {
+            Button("Save") {
+                _ = saveAction?()
+            }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(saveAction == nil || editableImage == nil)
+
+            Button("Save As…") {
+                _ = saveAsAction?()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(saveAsAction == nil || editableImage == nil)
         }
     }
 }

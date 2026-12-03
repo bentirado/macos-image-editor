@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var documentController = ImageDocumentController()
     @State private var openedDocument: ImageDocument?
     @State private var editableImage: EditableImage?
+    @State private var rememberedSaveDestination: URL?
     @State private var canvasTool: CanvasTool = .selection
     @State private var saveError: String?
     @State private var canvasViewport = CanvasViewport(
@@ -78,7 +79,7 @@ struct ContentView: View {
 
                 HStack(spacing: 6) {
                     Button {
-                        _ = saveEditableImageAsPNG()
+                        _ = savePNG(isSaveAs: true)
                     } label: {
                         Label("Save As PNG", systemImage: "square.and.arrow.down")
                     }
@@ -140,6 +141,8 @@ struct ContentView: View {
         }
         .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
         .focusedSceneValue(\.canvasToolBinding, $canvasTool)
+        .focusedSceneValue(\.saveAction, { savePNG() })
+        .focusedSceneValue(\.saveAsAction, { savePNG(isSaveAs: true) })
         .task {
 #if DEBUG
             loadUITestFixtureIfRequested()
@@ -171,14 +174,25 @@ struct ContentView: View {
             .padding(.horizontal, 2)
     }
 
-    private func saveEditableImageAsPNG() -> OpenImageReplacementPolicy.SaveOutcome {
+    private func savePNG(isSaveAs: Bool = false) -> OpenImageReplacementPolicy.SaveOutcome {
         guard let editableImage else {
             return .failed
         }
 
-        let baseName = openedDocument?.sourceURL.deletingPathExtension().lastPathComponent ?? "Untitled"
-        guard let url = ImageFilePicker.choosePNGSaveURL(defaultName: "\(baseName).png") else {
-            return .cancelled
+        let action = SaveDestinationPolicy.action(
+            isSaveAs: isSaveAs,
+            rememberedDestination: rememberedSaveDestination
+        )
+        let destination: URL
+        switch action {
+        case .presentSaveAs:
+            let baseName = openedDocument?.sourceURL.deletingPathExtension().lastPathComponent ?? "Untitled"
+            guard let selectedURL = ImageFilePicker.choosePNGSaveURL(defaultName: "\(baseName).png") else {
+                return .cancelled
+            }
+            destination = selectedURL
+        case let .writeTo(rememberedURL):
+            destination = rememberedURL
         }
 
         guard let data = ImageExporter.pngData(from: editableImage) else {
@@ -187,10 +201,20 @@ struct ContentView: View {
         }
 
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: destination, options: .atomic)
+            rememberedSaveDestination = SaveDestinationPolicy.destinationAfterWrite(
+                to: destination,
+                outcome: .succeeded,
+                previousDestination: rememberedSaveDestination
+            )
             editableImage.markSaved()
             return .succeeded
         } catch {
+            rememberedSaveDestination = SaveDestinationPolicy.destinationAfterWrite(
+                to: destination,
+                outcome: .failed,
+                previousDestination: rememberedSaveDestination
+            )
             saveError = error.localizedDescription
             return .failed
         }
@@ -221,6 +245,7 @@ struct ContentView: View {
         documentController.open(document)
         openedDocument = document
         self.editableImage = editableImage
+        rememberedSaveDestination = SaveDestinationPolicy.destinationAfterOpeningNewImage()
         canvasTool = .selection
         canvasViewport.updateImageSize(
             width: document.pixelSize.width,
@@ -278,7 +303,7 @@ struct ContentView: View {
 
         let saveOutcome: OpenImageReplacementPolicy.SaveOutcome?
         if choice == .save {
-            saveOutcome = saveEditableImageAsPNG()
+            saveOutcome = savePNG()
         } else {
             saveOutcome = nil
         }
@@ -335,7 +360,7 @@ struct ContentView: View {
             choice = .cancel
         }
 
-        let saveOutcome = choice == .save ? saveEditableImageAsPNG() : nil
+        let saveOutcome = choice == .save ? savePNG() : nil
         switch exitRequest {
         case .windowClose:
             return UnsavedChangesExitPolicy.shouldCloseWindow(
