@@ -110,6 +110,7 @@ struct ContentView: View {
             Text(saveError ?? "The image could not be saved.")
         }
         .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
+        .focusedSceneValue(\.canvasToolBinding, $canvasTool)
         .task {
 #if DEBUG
             loadUITestFixtureIfRequested()

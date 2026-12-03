@@ -10,6 +10,7 @@ import SwiftUI
         }
         .commands {
             PixelMoveCommands()
+            CanvasToolCommands()
         }
     }
 }
@@ -18,10 +19,19 @@ private struct EditableImageFocusedValueKey: FocusedValueKey {
     typealias Value = EditableImage
 }
 
+private struct CanvasToolBindingFocusedValueKey: FocusedValueKey {
+    typealias Value = Binding<CanvasTool>
+}
+
 extension FocusedValues {
     var pixelMoveEditableImage: EditableImage? {
         get { self[EditableImageFocusedValueKey.self] }
         set { self[EditableImageFocusedValueKey.self] = newValue }
+    }
+
+    var canvasToolBinding: Binding<CanvasTool>? {
+        get { self[CanvasToolBindingFocusedValueKey.self] }
+        set { self[CanvasToolBindingFocusedValueKey.self] = newValue }
     }
 }
 
@@ -42,6 +52,28 @@ private struct PixelMoveCommands: Commands {
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
             .disabled(editableImage?.canRedoPixelMove != true)
+        }
+    }
+}
+
+/// Adds the standard keyboard shortcuts for selecting canvas tools.
+private struct CanvasToolCommands: Commands {
+    @FocusedValue(\.canvasToolBinding) private var canvasTool
+    @FocusedValue(\.pixelMoveEditableImage) private var editableImage
+
+    var body: some Commands {
+        CommandMenu("Tools") {
+            Button("Select") {
+                canvasTool?.wrappedValue = .selection
+            }
+            .keyboardShortcut("s", modifiers: [])
+            .disabled(canvasTool == nil)
+
+            Button("Move Pixels") {
+                canvasTool?.wrappedValue = .movePixels
+            }
+            .keyboardShortcut("m", modifiers: [])
+            .disabled(canvasTool == nil || editableImage?.supportsPixelMovement != true)
         }
     }
 }

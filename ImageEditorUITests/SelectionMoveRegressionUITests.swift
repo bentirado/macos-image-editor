@@ -33,15 +33,18 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
         assertSelection("x=20,y=40,width=30,height=30", on: canvas)
 
-        moveButton.click()
+        canvas.typeKey("m", modifierFlags: [])
+        assertToolSelection(moveButton, otherTool: selectButton)
         dragImagePoint(30, 50, to: 50, 50, in: canvas, window: window)
         assertSelection("x=40,y=40,width=30,height=30", on: canvas)
 
-        selectButton.click()
+        canvas.typeKey("s", modifierFlags: [])
+        assertToolSelection(selectButton, otherTool: moveButton)
         dragImagePoint(80, 40, to: 110, 70, in: canvas, window: window)
         assertSelection("x=80,y=40,width=30,height=30", on: canvas)
 
-        moveButton.click()
+        canvas.typeKey("m", modifierFlags: [])
+        assertToolSelection(moveButton, otherTool: selectButton)
         dragImagePoint(85, 50, to: 145, 50, in: canvas, window: window)
         assertSelection("x=140,y=40,width=30,height=30", on: canvas)
     }
@@ -98,6 +101,19 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         expectation(for: valueMatches, evaluatedWith: canvas)
         waitForExpectations(timeout: 3)
         XCTAssertEqual(canvas.value as? String, expectedValue, file: file, line: line)
+    }
+
+    private func assertToolSelection(_ selected: XCUIElement, otherTool: XCUIElement) {
+        XCTAssertEqual(
+            (selected.value as? NSNumber)?.intValue,
+            1,
+            "Expected \(selected.label) to be selected after its shortcut"
+        )
+        XCTAssertEqual(
+            (otherTool.value as? NSNumber)?.intValue,
+            0,
+            "Expected \(otherTool.label) to be deselected"
+        )
     }
 
     /// Maps top-left-origin image pixels through the fitted image rectangle inside the canvas.
