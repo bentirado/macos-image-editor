@@ -97,12 +97,58 @@ final class PixelMoveSession {
     }
 }
 
+/// Holds copied pixels above the image until a paste is committed or canceled.
+final class PixelPasteSession {
+    let pixelRegion: NSBitmapImageRep
+    let image: NSImage
+    let initialRectangle: PixelRectangle
+
+    private let imageWidth: Int
+    private let imageHeight: Int
+    private(set) var offset = PixelOffset(x: 0, y: 0)
+
+    var destinationRectangle: PixelRectangle {
+        PixelRectangle(
+            x: initialRectangle.x + offset.x,
+            y: initialRectangle.y + offset.y,
+            width: initialRectangle.width,
+            height: initialRectangle.height
+        )
+    }
+
+    fileprivate init(pixelRegion: NSBitmapImageRep, imageWidth: Int, imageHeight: Int) {
+        self.pixelRegion = pixelRegion
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        initialRectangle = PixelRectangle(
+            x: (imageWidth - pixelRegion.pixelsWide) / 2,
+            y: (imageHeight - pixelRegion.pixelsHigh) / 2,
+            width: pixelRegion.pixelsWide,
+            height: pixelRegion.pixelsHigh
+        )
+        let image = NSImage(size: pixelRegion.size)
+        image.addRepresentation(pixelRegion)
+        self.image = image
+    }
+
+    /// Moves the paste preview while keeping all pasted pixels inside the image.
+    @discardableResult
+    func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
+        offset = PixelOffset(
+            x: min(max(x, -initialRectangle.x), imageWidth - initialRectangle.maxX),
+            y: min(max(y, -initialRectangle.y), imageHeight - initialRectangle.maxY)
+        )
+        return offset
+    }
+}
+
 /// Owns an editable bitmap copy so pixel operations can leave the source image untouched.
 @Observable
 final class EditableImage {
     private(set) var bitmap: NSBitmapImageRep
     private var imageWrapper: NSImage
     private(set) var floatingPixelMove: PixelMoveSession?
+    private(set) var floatingPixelPaste: PixelPasteSession?
     @ObservationIgnored
     private let pixelMoveHistory = PixelMoveUndoHistory()
 
@@ -141,13 +187,13 @@ final class EditableImage {
     /// Whether the current state supports undo, including canceling a floating preview.
     var canUndoPixelMove: Bool {
         _ = revision
-        return floatingPixelMove != nil || pixelMoveHistory.canUndo
+        return floatingPixelMove != nil || floatingPixelPaste != nil || pixelMoveHistory.canUndo
     }
 
     /// Whether a committed pixel move can be redone in the current state.
     var canRedoPixelMove: Bool {
         _ = revision
-        return floatingPixelMove == nil && pixelMoveHistory.canRedo
+        return floatingPixelMove == nil && floatingPixelPaste == nil && pixelMoveHistory.canRedo
     }
 
     /// Moves a selected pixel region, clears its source, and keeps the full
@@ -234,6 +280,107 @@ final class EditableImage {
         )
     }
 
+    /// Returns an independent pixel snapshot of a valid selection without changing the image.
+    func copyPixels(in selection: Selection) -> NSBitmapImageRep? {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil,
+              let selectionRectangle = pixelRectangle(for: selection) else { return nil }
+        return makePixelRegion(from: bitmap, rectangle: selectionRectangle)
+    }
+
+    /// Whether a selection can be copied or cut in the current editor state.
+    func canCopyPixels(in selection: Selection?) -> Bool {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil,
+              let selection else { return false }
+        return pixelRectangle(for: selection) != nil
+    }
+
+    /// Removes selected pixels after creating the snapshot that should be written to the clipboard.
+    @discardableResult
+    func cutPixels(in selection: Selection) -> NSBitmapImageRep? {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil,
+              let rectangle = pixelRectangle(for: selection),
+              ensureAlphaChannel(),
+              let pixels = makePixelRegion(from: bitmap, rectangle: rectangle) else {
+            return nil
+        }
+
+        let beforeStateToken = committedStateToken
+        let afterStateToken = UUID()
+        guard clearPixelRegion(rectangle) else { return nil }
+        pixelMoveHistory.recordCut(
+            rectangle: rectangle,
+            pixels: pixels,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )
+        committedStateToken = afterStateToken
+        publishSelectionRestore(for: rectangle)
+        refreshImageWrapper()
+        revision += 1
+        return pixels
+    }
+
+    /// Captures a raster image for a centered floating paste preview if it fits the canvas.
+    func beginPixelPaste(_ source: NSBitmapImageRep) -> PixelPasteSession? {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil,
+              source.pixelsWide > 0, source.pixelsHigh > 0,
+              source.pixelsWide <= bitmap.pixelsWide,
+              source.pixelsHigh <= bitmap.pixelsHigh,
+              let region = makeRGBARegion(from: source) else {
+            return nil
+        }
+        return PixelPasteSession(
+            pixelRegion: region,
+            imageWidth: bitmap.pixelsWide,
+            imageHeight: bitmap.pixelsHigh
+        )
+    }
+
+    /// Makes a floating paste visible without modifying the underlying bitmap.
+    func setFloatingPixelPaste(_ session: PixelPasteSession?) {
+        floatingPixelPaste = session
+        if let session {
+            publishSelectionRestore(for: session.destinationRectangle)
+        }
+        revision += 1
+    }
+
+    /// Composites a floating paste over the image and adds it to shared edit history.
+    @discardableResult
+    func commitFloatingPixelPaste() -> Bool {
+        guard let session = floatingPixelPaste else { return true }
+        guard ensureAlphaChannel(),
+              let previousPixels = makePixelRegion(from: bitmap, rectangle: session.destinationRectangle),
+              let compositedPixels = makeSourceOverRegion(session.pixelRegion, over: bitmap, at: session.destinationRectangle),
+              copyPixelRegion(from: compositedPixels, toX: session.destinationRectangle.x, y: session.destinationRectangle.y) else {
+            return false
+        }
+
+        let beforeStateToken = committedStateToken
+        let afterStateToken = UUID()
+        pixelMoveHistory.recordPaste(
+            rectangle: session.destinationRectangle,
+            pastedPixels: compositedPixels,
+            previousDestinationPixels: previousPixels,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )
+        committedStateToken = afterStateToken
+        floatingPixelPaste = nil
+        publishSelectionRestore(for: session.destinationRectangle)
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    /// Discards the floating paste without changing pixels or edit history.
+    func cancelFloatingPixelPaste() {
+        guard floatingPixelPaste != nil else { return }
+        floatingPixelPaste = nil
+        publishSelectionClear()
+        revision += 1
+    }
+
     /// Keeps a completed move floating so it can be repositioned after the drop.
     func setFloatingPixelMove(_ session: PixelMoveSession?) {
         floatingPixelMove = session
@@ -243,6 +390,7 @@ final class EditableImage {
     /// Commits the floating pixels into the bitmap, ending the move session.
     @discardableResult
     func commitFloatingPixelMove() -> Bool {
+        guard floatingPixelPaste == nil else { return false }
         guard let floatingPixelMove else {
             return true
         }
@@ -262,6 +410,12 @@ final class EditableImage {
     /// Undoes the latest committed pixel move, or cancels a floating preview first.
     @discardableResult
     func undoPixelMove() -> Bool {
+        if floatingPixelPaste != nil {
+            floatingPixelPaste = nil
+            publishSelectionClear()
+            revision += 1
+            return true
+        }
         if let session = floatingPixelMove {
             let sourceRectangle = session.sourceRectangle
             self.floatingPixelMove = nil
@@ -290,6 +444,14 @@ final class EditableImage {
             bitmap = restoredBitmap
             committedStateToken = crop.beforeStateToken
             publishSelectionRestore(for: crop.cropRectangle)
+        case let .cut(cut):
+            guard copyPixelRegion(from: cut.pixels, toX: cut.rectangle.x, y: cut.rectangle.y) else { return false }
+            committedStateToken = cut.beforeStateToken
+            publishSelectionRestore(for: cut.rectangle)
+        case let .paste(paste):
+            guard copyPixelRegion(from: paste.previousDestinationPixels, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
+            committedStateToken = paste.beforeStateToken
+            publishSelectionRestore(for: paste.rectangle)
         }
 
         pixelMoveHistory.didUndo()
@@ -301,7 +463,7 @@ final class EditableImage {
     /// Redoes the latest undone pixel move unless a floating preview is active.
     @discardableResult
     func redoPixelMove() -> Bool {
-        guard floatingPixelMove == nil, let entry = pixelMoveHistory.nextRedo else {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil, let entry = pixelMoveHistory.nextRedo else {
             return false
         }
 
@@ -320,6 +482,14 @@ final class EditableImage {
             bitmap = croppedBitmap
             committedStateToken = crop.afterStateToken
             publishSelectionClear()
+        case let .cut(cut):
+            guard clearPixelRegion(cut.rectangle) else { return false }
+            committedStateToken = cut.afterStateToken
+            publishSelectionRestore(for: cut.rectangle)
+        case let .paste(paste):
+            guard copyPixelRegion(from: paste.pastedPixels, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
+            committedStateToken = paste.afterStateToken
+            publishSelectionRestore(for: paste.rectangle)
         }
 
         pixelMoveHistory.didRedo()
@@ -600,6 +770,94 @@ final class EditableImage {
         return region
     }
 
+    private func makeRGBARegion(from source: NSBitmapImageRep) -> NSBitmapImageRep? {
+        guard let region = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: source.pixelsWide,
+            pixelsHigh: source.pixelsHigh,
+            bitsPerSample: max(8, min(source.bitsPerSample, 16)),
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+
+        for y in 0..<source.pixelsHigh {
+            for x in 0..<source.pixelsWide {
+                guard let color = source.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+                    return nil
+                }
+                let rgbaColor = NSColor(
+                    deviceRed: color.redComponent,
+                    green: color.greenComponent,
+                    blue: color.blueComponent,
+                    alpha: color.alphaComponent
+                )
+                region.setColor(rgbaColor, atX: x, y: y)
+            }
+        }
+        region.size = CGSize(width: source.pixelsWide, height: source.pixelsHigh)
+        return region
+    }
+
+    private func makeSourceOverRegion(
+        _ source: NSBitmapImageRep,
+        over destination: NSBitmapImageRep,
+        at rectangle: PixelRectangle
+    ) -> NSBitmapImageRep? {
+        guard let result = makePixelRegion(from: destination, rectangle: rectangle) else {
+            return nil
+        }
+
+        for y in 0..<rectangle.height {
+            for x in 0..<rectangle.width {
+                guard let sourceColor = source.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                      let destinationColor = destination.colorAt(x: rectangle.x + x, y: rectangle.y + y)?.usingColorSpace(.deviceRGB) else {
+                    return nil
+                }
+                let sourceAlpha = sourceColor.alphaComponent
+                if sourceAlpha <= 0 {
+                    continue
+                }
+
+                let destinationAlpha = destinationColor.alphaComponent
+                let outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha)
+                guard outputAlpha > 0 else {
+                    result.setColor(.clear, atX: x, y: y)
+                    continue
+                }
+                let destinationWeight = destinationAlpha * (1 - sourceAlpha)
+                let color = NSColor(
+                    deviceRed: (sourceColor.redComponent * sourceAlpha + destinationColor.redComponent * destinationWeight) / outputAlpha,
+                    green: (sourceColor.greenComponent * sourceAlpha + destinationColor.greenComponent * destinationWeight) / outputAlpha,
+                    blue: (sourceColor.blueComponent * sourceAlpha + destinationColor.blueComponent * destinationWeight) / outputAlpha,
+                    alpha: outputAlpha
+                )
+                result.setColor(color, atX: x, y: y)
+            }
+        }
+        result.size = CGSize(width: rectangle.width, height: rectangle.height)
+        return result
+    }
+
+    /// Applies the current floating paste to an export bitmap without changing editor state.
+    func applyFloatingPixelPaste(to exportBitmap: NSBitmapImageRep) -> Bool {
+        guard let session = floatingPixelPaste else { return true }
+        guard let result = makeSourceOverRegion(session.pixelRegion, over: exportBitmap, at: session.destinationRectangle) else {
+            return false
+        }
+        return Self.copyPixelRegion(
+            from: result,
+            to: exportBitmap,
+            destinationX: session.destinationRectangle.x,
+            y: session.destinationRectangle.y
+        )
+    }
+
     private func clearPixelRegion(_ rectangle: PixelRectangle) -> Bool {
         let samplesPerPixel = bitmap.samplesPerPixel
         guard samplesPerPixel > 0 else {
@@ -628,8 +886,22 @@ final class EditableImage {
         toX destinationX: Int,
         y destinationY: Int
     ) -> Bool {
-        let samplesPerPixel = bitmap.samplesPerPixel
-        guard samplesPerPixel > 0, source.samplesPerPixel == samplesPerPixel else {
+        Self.copyPixelRegion(from: source, to: bitmap, destinationX: destinationX, y: destinationY)
+    }
+
+    private static func copyPixelRegion(
+        from source: NSBitmapImageRep,
+        to destination: NSBitmapImageRep,
+        destinationX: Int,
+        y destinationY: Int
+    ) -> Bool {
+        let samplesPerPixel = destination.samplesPerPixel
+        guard samplesPerPixel > 0,
+              source.samplesPerPixel == samplesPerPixel,
+              destinationX >= 0,
+              destinationY >= 0,
+              destinationX + source.pixelsWide <= destination.pixelsWide,
+              destinationY + source.pixelsHigh <= destination.pixelsHigh else {
             return false
         }
         var samples = [Int](repeating: 0, count: samplesPerPixel)
@@ -640,7 +912,7 @@ final class EditableImage {
             for row in 0..<source.pixelsHigh {
                 for column in 0..<source.pixelsWide {
                     source.getPixel(baseAddress, atX: column, y: row)
-                    bitmap.setPixel(
+                    destination.setPixel(
                         baseAddress,
                         atX: destinationX + column,
                         y: destinationY + row

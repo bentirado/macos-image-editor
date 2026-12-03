@@ -51,15 +51,65 @@ final class PixelCropUndoRecord {
     }
 }
 
+/// Stores the pixels removed by a cut so the operation can be restored.
+final class PixelCutUndoRecord {
+    let rectangle: PixelRectangle
+    let pixels: NSBitmapImageRep
+    let memoryCostInBytes: Int
+    let beforeStateToken: UUID
+    let afterStateToken: UUID
+
+    init(rectangle: PixelRectangle, pixels: NSBitmapImageRep, beforeStateToken: UUID, afterStateToken: UUID) {
+        self.rectangle = rectangle
+        self.pixels = pixels
+        let (cost, overflow) = pixels.bytesPerPlane.multipliedReportingOverflow(by: pixels.numberOfPlanes)
+        memoryCostInBytes = overflow || cost <= 0 ? Int.max : cost
+        self.beforeStateToken = beforeStateToken
+        self.afterStateToken = afterStateToken
+    }
+}
+
+/// Stores the paste pixels and prior destination for undo and redo.
+final class PixelPasteUndoRecord {
+    let rectangle: PixelRectangle
+    let pastedPixels: NSBitmapImageRep
+    let previousDestinationPixels: NSBitmapImageRep
+    let memoryCostInBytes: Int
+    let beforeStateToken: UUID
+    let afterStateToken: UUID
+
+    init(
+        rectangle: PixelRectangle,
+        pastedPixels: NSBitmapImageRep,
+        previousDestinationPixels: NSBitmapImageRep,
+        beforeStateToken: UUID,
+        afterStateToken: UUID
+    ) {
+        self.rectangle = rectangle
+        self.pastedPixels = pastedPixels
+        self.previousDestinationPixels = previousDestinationPixels
+        let (pasteCost, pasteOverflow) = pastedPixels.bytesPerPlane.multipliedReportingOverflow(by: pastedPixels.numberOfPlanes)
+        let (previousCost, previousOverflow) = previousDestinationPixels.bytesPerPlane.multipliedReportingOverflow(by: previousDestinationPixels.numberOfPlanes)
+        let (totalCost, totalOverflow) = pasteCost.addingReportingOverflow(previousCost)
+        memoryCostInBytes = pasteOverflow || previousOverflow || totalOverflow || totalCost <= 0 ? Int.max : totalCost
+        self.beforeStateToken = beforeStateToken
+        self.afterStateToken = afterStateToken
+    }
+}
+
 /// A chronological image edit that can be undone or redone.
 enum PixelEditUndoRecord {
     case move(PixelMoveUndoRecord)
     case crop(PixelCropUndoRecord)
+    case cut(PixelCutUndoRecord)
+    case paste(PixelPasteUndoRecord)
 
     var memoryCostInBytes: Int {
         switch self {
         case let .move(record): record.memoryCostInBytes
         case let .crop(record): record.memoryCostInBytes
+        case let .cut(record): record.memoryCostInBytes
+        case let .paste(record): record.memoryCostInBytes
         }
     }
 }
@@ -117,6 +167,33 @@ final class PixelMoveUndoHistory {
             afterStateToken: afterStateToken
         )
         record(.crop(entry))
+    }
+
+    /// Records a cut and its removed pixels in the shared image-edit chronology.
+    func recordCut(rectangle: PixelRectangle, pixels: NSBitmapImageRep, beforeStateToken: UUID, afterStateToken: UUID) {
+        record(.cut(PixelCutUndoRecord(
+            rectangle: rectangle,
+            pixels: pixels,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )))
+    }
+
+    /// Records a committed paste and its prior destination pixels.
+    func recordPaste(
+        rectangle: PixelRectangle,
+        pastedPixels: NSBitmapImageRep,
+        previousDestinationPixels: NSBitmapImageRep,
+        beforeStateToken: UUID,
+        afterStateToken: UUID
+    ) {
+        record(.paste(PixelPasteUndoRecord(
+            rectangle: rectangle,
+            pastedPixels: pastedPixels,
+            previousDestinationPixels: previousDestinationPixels,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )))
     }
 
     private func record(_ entry: PixelEditUndoRecord) {

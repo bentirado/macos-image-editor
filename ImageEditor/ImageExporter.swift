@@ -13,6 +13,9 @@ enum ImageExporter {
            !apply(floatingMove, to: exportBitmap) {
             return nil
         }
+        guard editableImage.applyFloatingPixelPaste(to: exportBitmap) else {
+            return nil
+        }
 
         return exportBitmap.representation(using: .png, properties: [:])
     }

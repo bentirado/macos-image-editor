@@ -47,6 +47,7 @@ final class ImageCanvasView: NSView {
             session: PixelMoveSession,
             startingOffset: PixelOffset
         )
+        case movePaste(startPoint: CGPoint, session: PixelPasteSession, startingOffset: PixelOffset)
         case pan(startPoint: CGPoint, startingOffset: CGPoint)
     }
 
@@ -105,6 +106,13 @@ final class ImageCanvasView: NSView {
         return floatingPixelMove
     }
 
+    private var pixelPastePreview: PixelPasteSession? {
+        if case let .movePaste(_, session, _) = dragOperation {
+            return session
+        }
+        return editableImage?.floatingPixelPaste
+    }
+
     private var displayGeometry: ImageDisplayGeometry? {
         guard image != nil else {
             return nil
@@ -120,6 +128,12 @@ final class ImageCanvasView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, editableImage?.floatingPixelPaste != nil {
+            editableImage?.cancelFloatingPixelPaste()
+            clearSelection()
+            needsDisplay = true
+            return
+        }
         if event.keyCode == 49 {
             spacebarIsDown = true
             return
@@ -185,6 +199,14 @@ final class ImageCanvasView: NSView {
 
         if let pixelMovePreview, let geometry = displayGeometry {
             drawPixelMovePreview(pixelMovePreview, using: geometry)
+        }
+        if let pixelPastePreview, let geometry = displayGeometry {
+            pixelPastePreview.image.draw(
+                in: canvasRect(for: pixelPastePreview.destinationRectangle, using: geometry),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1
+            )
         }
         
         guard let selection = selectionManager.selection else {
@@ -262,6 +284,20 @@ final class ImageCanvasView: NSView {
         }
 
         if tool == .movePixels {
+            if let session = editableImage?.floatingPixelPaste {
+                let rectangle = session.destinationRectangle
+                guard imagePoint.x >= CGFloat(rectangle.x), imagePoint.x <= CGFloat(rectangle.maxX),
+                      imagePoint.y >= CGFloat(rectangle.y), imagePoint.y <= CGFloat(rectangle.maxY) else {
+                    return
+                }
+                dragOperation = .movePaste(
+                    startPoint: imagePoint,
+                    session: session,
+                    startingOffset: session.offset
+                )
+                return
+            }
+
             guard let selection = selectionManager.selection,
                   selection.contains(imagePoint: imagePoint) else {
                 return
@@ -276,6 +312,16 @@ final class ImageCanvasView: NSView {
                 session: session,
                 startingOffset: session.offset
             )
+            return
+        }
+
+        if editableImage?.floatingPixelPaste != nil {
+            guard editableImage?.commitFloatingPixelPaste() == true else {
+                return
+            }
+            clearSelection()
+            dragOperation = .create(startPoint: imagePoint)
+            needsDisplay = true
             return
         }
 
@@ -357,6 +403,8 @@ final class ImageCanvasView: NSView {
         let isPixelMove: Bool
         if case .movePixels = dragOperation {
             isPixelMove = true
+        } else if case .movePaste = dragOperation {
+            isPixelMove = true
         } else {
             isPixelMove = false
         }
@@ -373,6 +421,9 @@ final class ImageCanvasView: NSView {
             editableImage?.setFloatingPixelMove(
                 session.offset == PixelOffset(x: 0, y: 0) ? nil : session
             )
+            needsDisplay = true
+        } else if case let .movePaste(_, session, _) = dragOperation {
+            editableImage?.setFloatingPixelPaste(session)
             needsDisplay = true
         }
 
@@ -439,6 +490,20 @@ final class ImageCanvasView: NSView {
                 y: originalSelection.y + Double(offset.y - startingOffset.y),
                 clampedToImageWidth: geometry.imageWidth,
                 height: geometry.imageHeight
+            )
+        case let .movePaste(startPoint, session, startingOffset):
+            let deltaX = Int((currentPoint.x - startPoint.x).rounded())
+            let deltaY = Int((currentPoint.y - startPoint.y).rounded())
+            _ = session.setOffset(
+                byX: startingOffset.x + deltaX,
+                byY: startingOffset.y + deltaY
+            )
+            let rectangle = session.destinationRectangle
+            selectionManager.createSelection(
+                x: Double(rectangle.x),
+                y: Double(rectangle.y),
+                width: Double(rectangle.width),
+                height: Double(rectangle.height)
             )
         case .pan:
             return

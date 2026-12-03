@@ -11,6 +11,7 @@ import SwiftUI
         .commands {
             PixelMoveCommands()
             CanvasToolCommands()
+            ClipboardCommands()
             SaveCommands()
         }
     }
@@ -32,6 +33,17 @@ private struct SaveAsActionFocusedValueKey: FocusedValueKey {
     typealias Value = () -> OpenImageReplacementPolicy.SaveOutcome
 }
 
+private struct ClipboardEditingActionsFocusedValueKey: FocusedValueKey {
+    typealias Value = ClipboardEditingActions
+}
+
+struct ClipboardEditingActions {
+    let copy: () -> Bool
+    let cut: () -> Bool
+    let canCopy: Bool
+    let canCut: Bool
+}
+
 extension FocusedValues {
     var pixelMoveEditableImage: EditableImage? {
         get { self[EditableImageFocusedValueKey.self] }
@@ -51,6 +63,46 @@ extension FocusedValues {
     var saveAsAction: (() -> OpenImageReplacementPolicy.SaveOutcome)? {
         get { self[SaveAsActionFocusedValueKey.self] }
         set { self[SaveAsActionFocusedValueKey.self] = newValue }
+    }
+
+    var clipboardEditingActions: ClipboardEditingActions? {
+        get { self[ClipboardEditingActionsFocusedValueKey.self] }
+        set { self[ClipboardEditingActionsFocusedValueKey.self] = newValue }
+    }
+}
+
+/// Adds native Edit menu commands for raster clipboard operations.
+private struct ClipboardCommands: Commands {
+    @FocusedValue(\.clipboardEditingActions) private var actions
+    @FocusedValue(\.pixelMoveEditableImage) private var editableImage
+    @FocusedValue(\.canvasToolBinding) private var canvasTool
+
+    var body: some Commands {
+        CommandGroup(replacing: .pasteboard) {
+            Button("Cut") { _ = actions?.cut() }
+                .keyboardShortcut("x", modifiers: .command)
+                .disabled(actions?.canCut != true)
+
+            Button("Copy") { _ = actions?.copy() }
+                .keyboardShortcut("c", modifiers: .command)
+                .disabled(actions?.canCopy != true)
+
+            Button("Paste") {
+                guard let editableImage,
+                      editableImage.floatingPixelMove == nil,
+                      editableImage.floatingPixelPaste == nil,
+                      let clipboardBitmap = ImageClipboard.read(),
+                      let session = editableImage.beginPixelPaste(clipboardBitmap) else {
+                    return
+                }
+                editableImage.setFloatingPixelPaste(session)
+                if editableImage.supportsPixelMovement {
+                    canvasTool?.wrappedValue = .movePixels
+                }
+            }
+                .keyboardShortcut("v", modifiers: .command)
+                .disabled(editableImage == nil)
+        }
     }
 }
 

@@ -158,6 +158,15 @@ struct ContentView: View {
         .focusedSceneValue(\.canvasToolBinding, $canvasTool)
         .focusedSceneValue(\.saveAction, { savePNG() })
         .focusedSceneValue(\.saveAsAction, { savePNG(isSaveAs: true) })
+        .focusedSceneValue(
+            \.clipboardEditingActions,
+            ClipboardEditingActions(
+                copy: { copySelectionToClipboard() },
+                cut: { cutSelectionToClipboard() },
+                canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
+                canCut: editableImage?.canCopyPixels(in: canvasSelection) == true
+            )
+        )
         .task {
 #if DEBUG
             loadUITestFixtureIfRequested()
@@ -233,6 +242,25 @@ struct ContentView: View {
             saveError = error.localizedDescription
             return .failed
         }
+    }
+
+    private func copySelectionToClipboard() -> Bool {
+        guard let editableImage,
+              let canvasSelection,
+              let snapshot = editableImage.copyPixels(in: canvasSelection) else {
+            return false
+        }
+        return ImageClipboard.write(snapshot)
+    }
+
+    private func cutSelectionToClipboard() -> Bool {
+        guard let editableImage,
+              let canvasSelection,
+              let snapshot = editableImage.copyPixels(in: canvasSelection),
+              ImageClipboard.write(snapshot) else {
+            return false
+        }
+        return editableImage.cutPixels(in: canvasSelection) != nil
     }
 
     private func openImage() {
