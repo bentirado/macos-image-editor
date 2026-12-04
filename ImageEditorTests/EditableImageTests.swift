@@ -144,6 +144,189 @@ final class EditableImageTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(sourceBitmap.colorAt(x: 0, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
     }
 
+    /// Beginning a move on an opaque PNG preserves the visible colors in the image and captured selection.
+    func testBeginningPixelMovePreservesLoadedOpaquePNGColors() throws {
+        let document = try makeLoadedOpaquePNG(width: 5, height: 3, usesPerPixelColors: true)
+        let loadedBitmap = try XCTUnwrap(document.bitmapRepresentation)
+        XCTAssertFalse(loadedBitmap.hasAlpha, "The fixture must exercise alpha-channel conversion")
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(
+            x: 1,
+            y: 1,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2))
+        )
+        let samplePoints = [(0, 0), (4, 0), (0, 1), (4, 1), (0, 2), (4, 2), (1, 1)]
+        let imageColorsBeforeMove = try samplePoints.map { point in
+            try deviceRGBComponents(editableImage.bitmap, x: point.0, y: point.1)
+        }
+
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+
+        XCTAssertTrue(editableImage.bitmap.hasAlpha)
+        for (index, point) in samplePoints.enumerated() {
+            assertColorComponentsEqual(
+                imageColorsBeforeMove[index],
+                actual: try deviceRGBComponents(editableImage.bitmap, x: point.0, y: point.1),
+                accuracy: 0.005
+            )
+        }
+        assertColorComponentsEqual(
+            imageColorsBeforeMove[6],
+            actual: try deviceRGBComponents(session.pixelRegion, x: 0, y: 0),
+            accuracy: 0.005
+        )
+    }
+
+    /// Packed RGB conversion respects padded rows and preserves each channel in the move preview.
+    func testBeginningPixelMovePreservesPackedRGBColorsAcrossPaddedRows() throws {
+        let width = 5
+        let height = 3
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 3,
+            hasAlpha: false,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        bitmap.size = NSSize(width: width, height: height)
+        XCTAssertEqual(bitmap.bitsPerPixel, 24)
+        XCTAssertGreaterThan(bitmap.bytesPerRow, width * 3)
+
+        var pixel = [Int](repeating: 0, count: 3)
+        pixel.withUnsafeMutableBufferPointer { buffer in
+            guard let samples = buffer.baseAddress else { return }
+            for y in 0..<height {
+                for x in 0..<width {
+                    samples[0] = (x * 41 + y * 17 + 23) % 256
+                    samples[1] = (x * 13 + y * 67 + 51) % 256
+                    samples[2] = (x * 79 + y * 29 + 7) % 256
+                    bitmap.setPixel(samples, atX: x, y: y)
+                }
+            }
+        }
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        let document = ImageDocument(image: image, sourceURL: URL(fileURLWithPath: "/tmp/packed-rgb.png"))
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let selection = Selection(
+            x: 1,
+            y: 1,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2))
+        )
+        let samplePoints = [(0, 0), (4, 0), (0, 1), (4, 1), (0, 2), (4, 2), (1, 1)]
+        let colorsBeforeMove = try samplePoints.map { point in
+            try deviceRGBComponents(editableImage.bitmap, x: point.0, y: point.1)
+        }
+
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+
+        for (index, point) in samplePoints.enumerated() {
+            assertColorComponentsEqual(
+                colorsBeforeMove[index],
+                actual: try deviceRGBComponents(editableImage.bitmap, x: point.0, y: point.1),
+                accuracy: 0.005
+            )
+        }
+        assertColorComponentsEqual(
+            colorsBeforeMove[6],
+            actual: try deviceRGBComponents(session.pixelRegion, x: 0, y: 0),
+            accuracy: 0.005
+        )
+    }
+
+    /// Measures the first move-session setup cost on an opaque PNG loaded from disk.
+    func testMeasureBeginningPixelMoveOnLargeLoadedOpaquePNG() throws {
+        let document = try makeLoadedOpaquePNG(width: 1024, height: 1024)
+        var image: EditableImage?
+        let selection = Selection(
+            x: 128,
+            y: 128,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 256, height: 256))
+        )
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            image = try? XCTUnwrap(EditableImage(document: document))
+            guard let image else {
+                XCTFail("Expected an editable copy of the loaded PNG")
+                return
+            }
+            startMeasuring()
+            let session = image.beginPixelMove(in: selection)
+            stopMeasuring()
+            XCTAssertNotNil(session)
+            XCTAssertTrue(image.bitmap.hasAlpha)
+        }
+    }
+
+    private func makeLoadedOpaquePNG(width: Int, height: Int, usesPerPixelColors: Bool = false) throws -> ImageDocument {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 3,
+            hasAlpha: false,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        bitmap.size = NSSize(width: width, height: height)
+        var pixel = [Int](repeating: 0, count: 3)
+        pixel.withUnsafeMutableBufferPointer { buffer in
+            guard let samples = buffer.baseAddress else { return }
+            for y in 0..<height {
+                for x in 0..<width {
+                    if usesPerPixelColors {
+                        samples[0] = (x * 41 + y * 17 + 23) % 256
+                        samples[1] = (x * 13 + y * 67 + 51) % 256
+                        samples[2] = (x * 79 + y * 29 + 7) % 256
+                    } else if (x / 128 + y / 128).isMultiple(of: 2) {
+                        samples[0] = 230
+                        samples[1] = 35
+                        samples[2] = 24
+                    } else {
+                        samples[0] = 24
+                        samples[1] = 65
+                        samples[2] = 225
+                    }
+                    bitmap.setPixel(samples, atX: x, y: y)
+                }
+            }
+        }
+
+        let pngData = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EditableImageTests-\(UUID().uuidString)")
+            .appendingPathExtension("png")
+        try pngData.write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        return try ImageLoader.load(from: fileURL)
+    }
+
+    private func deviceRGBComponents(_ bitmap: NSBitmapImageRep, x: Int, y: Int) throws -> [CGFloat] {
+        let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+        return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
+    }
+
+    private func assertColorComponentsEqual(
+        _ expected: [CGFloat],
+        actual: [CGFloat],
+        accuracy: CGFloat,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual.count, expected.count, file: file, line: line)
+        for (expectedComponent, actualComponent) in zip(expected, actual) {
+            XCTAssertEqual(actualComponent, expectedComponent, accuracy: accuracy, file: file, line: line)
+        }
+    }
+
     private func makeDocumentBitmap(
         width: Int,
         height: Int,

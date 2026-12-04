@@ -1,4 +1,5 @@
 import AppKit
+import Accelerate
 import Observation
 
 /// The actual pixel displacement applied to an image region.
@@ -643,41 +644,186 @@ final class EditableImage {
         return true
     }
 
-    /// Converts opaque bitmap data into a working RGBA bitmap before clearing pixels.
+    /// Adds an alpha sample to opaque bitmap data without converting its color space.
     private func ensureAlphaChannel() -> Bool {
         guard !bitmap.hasAlpha else {
             return true
         }
 
-        let bitsPerSample = max(8, min(bitmap.bitsPerSample, 16))
+        if let alphaBitmap = makeFastRGBAColorBitmap(from: bitmap) {
+            bitmap = alphaBitmap
+            refreshImageWrapper()
+            return true
+        }
+
+        let sourceSampleCount = bitmap.samplesPerPixel
+        let bitsPerSample = bitmap.bitsPerSample
+        guard sourceSampleCount > 0, sourceSampleCount < Int.max else { return false }
+
+        let workingBitsPerSample = max(8, min(bitsPerSample, 16))
+        let preservesChannelSamples = workingBitsPerSample == bitsPerSample
+            && (bitmap.colorSpaceName == .deviceRGB
+                || bitmap.colorSpaceName == .calibratedRGB
+                || bitmap.colorSpaceName == .deviceWhite
+                || bitmap.colorSpaceName == .calibratedWhite)
+        let outputSampleCount = preservesChannelSamples ? sourceSampleCount + 1 : 4
+        let outputColorSpaceName = preservesChannelSamples ? bitmap.colorSpaceName : .deviceRGB
         guard let alphaBitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: bitmap.pixelsWide,
             pixelsHigh: bitmap.pixelsHigh,
-            bitsPerSample: bitsPerSample,
-            samplesPerPixel: 4,
+            bitsPerSample: workingBitsPerSample,
+            samplesPerPixel: outputSampleCount,
             hasAlpha: true,
             isPlanar: false,
-            colorSpaceName: .deviceRGB,
+            colorSpaceName: outputColorSpaceName,
+            bitmapFormat: [],
             bytesPerRow: 0,
             bitsPerPixel: 0
         ) else {
             return false
         }
 
-        for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide {
-                guard let color = bitmap.colorAt(x: x, y: y) else {
+        let maximumSampleValue = workingBitsPerSample == 16 ? Int(UInt16.max) : Int(UInt8.max)
+        var sourceSamples = [Int](repeating: 0, count: sourceSampleCount)
+        var destinationSamples = [Int](repeating: 0, count: outputSampleCount)
+        let copied = sourceSamples.withUnsafeMutableBufferPointer { sourceBuffer in
+            destinationSamples.withUnsafeMutableBufferPointer { destinationBuffer in
+                guard let sourcePixel = sourceBuffer.baseAddress,
+                      let destinationPixel = destinationBuffer.baseAddress else {
                     return false
                 }
-                alphaBitmap.setColor(color, atX: x, y: y)
+
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide {
+                        if preservesChannelSamples {
+                            bitmap.getPixel(sourcePixel, atX: x, y: y)
+                            for sampleIndex in 0..<sourceSampleCount {
+                                destinationPixel[sampleIndex] = sourcePixel[sampleIndex]
+                            }
+                        } else {
+                            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+                                return false
+                            }
+                            let rgbSamples = [
+                                Int((color.redComponent * CGFloat(maximumSampleValue)).rounded()),
+                                Int((color.greenComponent * CGFloat(maximumSampleValue)).rounded()),
+                                Int((color.blueComponent * CGFloat(maximumSampleValue)).rounded())
+                            ]
+                            for sampleIndex in 0..<3 {
+                                destinationPixel[sampleIndex] = rgbSamples[sampleIndex]
+                            }
+                        }
+                        destinationPixel[outputSampleCount - 1] = maximumSampleValue
+                        alphaBitmap.setPixel(destinationPixel, atX: x, y: y)
+                    }
+                }
+                return true
             }
         }
 
+        guard copied else { return false }
         alphaBitmap.size = bitmap.size
         bitmap = alphaBitmap
         refreshImageWrapper()
         return true
+    }
+
+    /// Adds opaque alpha to a common packed RGB bitmap by interleaving samples directly.
+    private func makeFastRGBAColorBitmap(from source: NSBitmapImageRep) -> NSBitmapImageRep? {
+        guard !source.isPlanar,
+              source.bitsPerSample == 8,
+              source.samplesPerPixel == 3,
+              source.bitsPerPixel == 24
+                || (source.bitsPerPixel == 32 && source.bitmapFormat.isEmpty),
+              source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB,
+              let destination = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: source.pixelsWide,
+                pixelsHigh: source.pixelsHigh,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: source.colorSpaceName,
+                bitmapFormat: [],
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+              ) else {
+            return nil
+        }
+
+        var sourcePlanes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: 5)
+        var destinationPlanes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: 5)
+        let sourceLoaded = sourcePlanes.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else { return false }
+            source.getBitmapDataPlanes(baseAddress)
+            return true
+        }
+        let destinationLoaded = destinationPlanes.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else { return false }
+            destination.getBitmapDataPlanes(baseAddress)
+            return true
+        }
+
+        guard sourceLoaded,
+              destinationLoaded,
+              let sourceData = sourcePlanes[0],
+              let destinationData = destinationPlanes[0] else {
+            return nil
+        }
+
+        if source.bitsPerPixel == 24 {
+            var sourceBuffer = vImage_Buffer(
+                data: UnsafeMutableRawPointer(sourceData),
+                height: vImagePixelCount(source.pixelsHigh),
+                width: vImagePixelCount(source.pixelsWide),
+                rowBytes: source.bytesPerRow
+            )
+            var destinationBuffer = vImage_Buffer(
+                data: UnsafeMutableRawPointer(destinationData),
+                height: vImagePixelCount(destination.pixelsHigh),
+                width: vImagePixelCount(destination.pixelsWide),
+                rowBytes: destination.bytesPerRow
+            )
+            guard vImageConvert_RGB888toRGBA8888(
+                &sourceBuffer,
+                nil,
+                Pixel_8.max,
+                &destinationBuffer,
+                false,
+                vImage_Flags(kvImageNoFlags)
+            ) == kvImageNoError else {
+                return nil
+            }
+        } else {
+            // Three-sample 32-bit bitmaps with the default byte order have a padding
+            // byte per pixel, so RGB888 conversion cannot read them directly. Process
+            // disjoint row ranges in parallel while preserving each channel byte exactly.
+            let workerCount = min(ProcessInfo.processInfo.activeProcessorCount, source.pixelsHigh)
+            let rowsPerWorker = (source.pixelsHigh + workerCount - 1) / workerCount
+            DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+                let startY = worker * rowsPerWorker
+                let endY = min(startY + rowsPerWorker, source.pixelsHigh)
+                guard startY < endY else { return }
+
+                for y in startY..<endY {
+                    let sourceRow = sourceData.advanced(by: y * source.bytesPerRow)
+                    let destinationRow = destinationData.advanced(by: y * destination.bytesPerRow)
+                    for x in 0..<source.pixelsWide {
+                        let sourceIndex = x * 4
+                        let destinationIndex = x * 4
+                        destinationRow[destinationIndex] = sourceRow[sourceIndex]
+                        destinationRow[destinationIndex + 1] = sourceRow[sourceIndex + 1]
+                        destinationRow[destinationIndex + 2] = sourceRow[sourceIndex + 2]
+                        destinationRow[destinationIndex + 3] = UInt8.max
+                    }
+                }
+            }
+        }
+
+        destination.size = source.size
+        return destination
     }
 
     private func pixelRectangle(for selection: Selection) -> PixelRectangle? {
