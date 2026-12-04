@@ -156,6 +156,106 @@ final class ClipboardEditingTests: XCTestCase {
         assertSamplesEqual(underlyingTransparentSource, actual: try pixelSamples(image.bitmap, x: 2))
     }
 
+    /// Compositing preserves opaque, transparent, and partially transparent source behavior.
+    func testCommittedPasteCompositesOpaqueTransparentAndPartialAlphaPixels() throws {
+        let image = try makeEditableImage(width: 3, height: 1)
+        setColor(image.bitmap, x: 0, y: 0, color: (200, 20, 30, 128))
+        setPixel(image.bitmap, x: 1, color: (15, 180, 70, 255))
+        setColor(image.bitmap, x: 2, y: 0, color: (0, 0, 200, 128))
+
+        let pasted = try makeBitmap(
+            width: 3,
+            height: 1,
+            colors: [
+                (30, 60, 240, 255),
+                (0, 0, 0, 0),
+                (0, 0, 0, 0)
+            ]
+        )
+        setColor(pasted, x: 1, y: 0, color: (240, 10, 20, 0))
+        setColor(pasted, x: 2, y: 0, color: (200, 100, 0, 128))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(pasted)))
+
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        assertRGBApproximatelyEqual([30, 60, 240, 255], actual: try rgbComponents(image.bitmap, x: 0, y: 0), tolerance: 0.01)
+        assertRGBApproximatelyEqual([15, 180, 70, 255], actual: try rgbComponents(image.bitmap, x: 1, y: 0), tolerance: 0.01)
+        assertRGBApproximatelyEqual([134, 67, 67, 192], actual: try rgbComponents(image.bitmap, x: 2, y: 0), tolerance: 0.01)
+    }
+
+    /// Committing a paste preserves the vertical order of distinct source rows.
+    func testCommittedPastePreservesMultiRowPixelOrder() throws {
+        let image = try makeEditableImage(width: 4, height: 4)
+        let pasted = try makeBitmap(
+            width: 2,
+            height: 2,
+            colors: [
+                (240, 20, 30, 255), (20, 210, 40, 255),
+                (30, 50, 230, 255), (230, 210, 20, 255)
+            ]
+        )
+        let session = try XCTUnwrap(image.beginPixelPaste(pasted))
+        image.setFloatingPixelPaste(session)
+
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        let destination = session.destinationRectangle
+        assertSamplesEqual((240, 20, 30, 255), actual: try pixelSamples(image.bitmap, x: destination.x, y: destination.y))
+        assertSamplesEqual((20, 210, 40, 255), actual: try pixelSamples(image.bitmap, x: destination.x + 1, y: destination.y))
+        assertSamplesEqual((30, 50, 230, 255), actual: try pixelSamples(image.bitmap, x: destination.x, y: destination.y + 1))
+        assertSamplesEqual((230, 210, 20, 255), actual: try pixelSamples(image.bitmap, x: destination.x + 1, y: destination.y + 1))
+    }
+
+    /// Measures compositing cost for a large floating paste without enforcing a machine-specific threshold.
+    func testMeasureLargePasteCommit() throws {
+        let width = 512
+        let height = 512
+        let image = try makeEditableImage(width: width, height: height)
+        let pasted = try makeSolidBitmap(width: width, height: height, color: (240, 30, 20, 255))
+        let session = try XCTUnwrap(image.beginPixelPaste(pasted))
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            image.setFloatingPixelPaste(session)
+            startMeasuring()
+            let committed = image.commitFloatingPixelPaste()
+            stopMeasuring()
+            XCTAssertTrue(committed)
+            XCTAssertTrue(image.undoPixelMove())
+        }
+    }
+
+    /// Measures paste commit cost after loading a representative PNG bitmap from disk.
+    func testMeasureLargeLoadedPNGPasteCommit() throws {
+        let width = 512
+        let height = 512
+        let baseBitmap = try makeSolidBitmap(width: width, height: height, color: (20, 60, 180, 255))
+        let pngData = try XCTUnwrap(baseBitmap.representation(using: .png, properties: [:]))
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ClipboardEditingTests-\(UUID().uuidString)")
+            .appendingPathExtension("png")
+        try pngData.write(to: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+
+        let document = try ImageLoader.load(from: imageURL)
+        let image = try XCTUnwrap(EditableImage(document: document))
+        let pasted = try makeSolidBitmap(width: width, height: height, color: (240, 30, 20, 255))
+        let session = try XCTUnwrap(image.beginPixelPaste(pasted))
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            image.setFloatingPixelPaste(session)
+            startMeasuring()
+            let committed = image.commitFloatingPixelPaste()
+            stopMeasuring()
+            XCTAssertTrue(committed)
+            if let centerPixel = try? rgbComponents(image.bitmap, x: width / 2, y: height / 2) {
+                assertDominantColor(red: true, actual: centerPixel)
+            } else {
+                XCTFail("The committed paste should have readable RGB pixels")
+            }
+            XCTAssertTrue(image.undoPixelMove())
+        }
+    }
+
     /// Canceling a floating paste discards it without changing pixels or adding history.
     func testCancelFloatingPasteLeavesImageAndHistoryUnchanged() throws {
         let image = try makeEditableImage(width: 3, height: 2)
@@ -283,6 +383,36 @@ final class ClipboardEditingTests: XCTestCase {
         return bitmap
     }
 
+    private func makeSolidBitmap(
+        width: Int,
+        height: Int,
+        color: (Int, Int, Int, Int)
+    ) throws -> NSBitmapImageRep {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        bitmap.size = NSSize(width: width, height: height)
+        var pixel = [color.0, color.1, color.2, color.3]
+        pixel.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else { return }
+            for y in 0..<height {
+                for x in 0..<width {
+                    bitmap.setPixel(baseAddress, atX: x, y: y)
+                }
+            }
+        }
+        return bitmap
+    }
+
     private func setPixel(_ bitmap: NSBitmapImageRep, x: Int, y: Int = 0, color: (Int, Int, Int, Int)) {
         var pixel = [color.0, color.1, color.2, color.3]
         pixel.withUnsafeMutableBufferPointer { buffer in
@@ -354,5 +484,37 @@ final class ClipboardEditingTests: XCTestCase {
         line: UInt = #line
     ) {
         XCTAssertEqual(actual, expected, file: file, line: line)
+    }
+
+    private func assertRGBApproximatelyEqual(
+        _ expected: [Int],
+        actual: [CGFloat],
+        tolerance: CGFloat,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual.count, 4, file: file, line: line)
+        guard actual.count == 4 else { return }
+        for index in 0..<4 {
+            XCTAssertEqual(actual[index], CGFloat(expected[index]) / 255, accuracy: tolerance, file: file, line: line)
+        }
+    }
+
+    private func setColor(
+        _ bitmap: NSBitmapImageRep,
+        x: Int,
+        y: Int,
+        color: (Int, Int, Int, Int)
+    ) {
+        bitmap.setColor(
+            NSColor(
+                deviceRed: CGFloat(color.0) / 255,
+                green: CGFloat(color.1) / 255,
+                blue: CGFloat(color.2) / 255,
+                alpha: CGFloat(color.3) / 255
+            ),
+            atX: x,
+            y: y
+        )
     }
 }

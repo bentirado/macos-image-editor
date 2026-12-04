@@ -809,10 +809,83 @@ final class EditableImage {
         over destination: NSBitmapImageRep,
         at rectangle: PixelRectangle
     ) -> NSBitmapImageRep? {
-        guard let result = makePixelRegion(from: destination, rectangle: rectangle) else {
+        guard let result = makeContextCompatiblePixelRegion(from: destination, rectangle: rectangle) else {
             return nil
         }
 
+        guard let context = NSGraphicsContext(bitmapImageRep: result) else {
+            return makeSourceOverRegionUsingColorConversion(
+                source,
+                over: destination,
+                initialResult: result,
+                at: rectangle
+            )
+        }
+
+        let sourceImage = NSImage(size: NSSize(width: source.pixelsWide, height: source.pixelsHigh))
+        sourceImage.addRepresentation(source)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .none
+        sourceImage.draw(
+            in: NSRect(x: 0, y: 0, width: rectangle.width, height: rectangle.height),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1
+        )
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+
+        result.size = CGSize(width: rectangle.width, height: rectangle.height)
+        return result
+    }
+
+    /// Copies a destination region into a nonplanar, standard-layout bitmap suitable for drawing.
+    private func makeContextCompatiblePixelRegion(
+        from bitmap: NSBitmapImageRep,
+        rectangle: PixelRectangle
+    ) -> NSBitmapImageRep? {
+        guard let region = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: rectangle.width,
+            pixelsHigh: rectangle.height,
+            bitsPerSample: bitmap.bitsPerSample,
+            samplesPerPixel: bitmap.samplesPerPixel,
+            hasAlpha: bitmap.hasAlpha,
+            isPlanar: false,
+            colorSpaceName: bitmap.colorSpaceName,
+            bitmapFormat: [],
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+
+        let sampleCount = bitmap.samplesPerPixel
+        guard sampleCount > 0 else { return nil }
+        var pixel = [Int](repeating: 0, count: sampleCount)
+        let copied = pixel.withUnsafeMutableBufferPointer { buffer in
+            guard let samples = buffer.baseAddress else { return false }
+            for y in 0..<rectangle.height {
+                for x in 0..<rectangle.width {
+                    bitmap.getPixel(samples, atX: rectangle.x + x, y: rectangle.y + y)
+                    region.setPixel(samples, atX: x, y: y)
+                }
+            }
+            return true
+        }
+        guard copied else { return nil }
+        region.size = CGSize(width: rectangle.width, height: rectangle.height)
+        return region
+    }
+
+    /// Composites using AppKit color conversion when the bitmap format cannot back a graphics context.
+    private func makeSourceOverRegionUsingColorConversion(
+        _ source: NSBitmapImageRep,
+        over destination: NSBitmapImageRep,
+        initialResult: NSBitmapImageRep,
+        at rectangle: PixelRectangle
+    ) -> NSBitmapImageRep? {
         for y in 0..<rectangle.height {
             for x in 0..<rectangle.width {
                 guard let sourceColor = source.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
@@ -827,7 +900,7 @@ final class EditableImage {
                 let destinationAlpha = destinationColor.alphaComponent
                 let outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha)
                 guard outputAlpha > 0 else {
-                    result.setColor(.clear, atX: x, y: y)
+                    initialResult.setColor(.clear, atX: x, y: y)
                     continue
                 }
                 let destinationWeight = destinationAlpha * (1 - sourceAlpha)
@@ -837,11 +910,11 @@ final class EditableImage {
                     blue: (sourceColor.blueComponent * sourceAlpha + destinationColor.blueComponent * destinationWeight) / outputAlpha,
                     alpha: outputAlpha
                 )
-                result.setColor(color, atX: x, y: y)
+                initialResult.setColor(color, atX: x, y: y)
             }
         }
-        result.size = CGSize(width: rectangle.width, height: rectangle.height)
-        return result
+        initialResult.size = CGSize(width: rectangle.width, height: rectangle.height)
+        return initialResult
     }
 
     /// Applies the current floating paste to an export bitmap without changing editor state.
