@@ -492,6 +492,54 @@ final class LayerStackTests: XCTestCase {
         }
     }
 
+    /// Records the cost of rebuilding a dense 512×512 composite from four visible layers.
+    /// This benchmark intentionally records a metric without enforcing a machine-specific limit.
+    func testMeasureFourVisibleLayerCompositeRebuild() throws {
+        let sourceBitmap = try makeBitmap(width: 512, height: 512)
+        let sourceImage = NSImage(size: sourceBitmap.size)
+        sourceImage.addRepresentation(sourceBitmap)
+        let document = ImageDocument(
+            image: sourceImage,
+            sourceURL: URL(fileURLWithPath: "/tmp/layer-stack-composite-performance.png")
+        )
+        let editableImage = try XCTUnwrap(EditableImage(document: document))
+        let colors = [
+            color(red: 0.9, green: 0.1, blue: 0.1),
+            color(red: 0.1, green: 0.9, blue: 0.1),
+            color(red: 0.1, green: 0.1, blue: 0.9),
+            color(red: 0.9, green: 0.8, blue: 0.1)
+        ]
+        var measuredLayers = [EditableLayer]()
+        measuredLayers.append(try XCTUnwrap(editableImage.layers.first))
+        for index in 1..<4 {
+            measuredLayers.append(editableImage.addLayer(name: "Benchmark \(index + 1)"))
+        }
+        for (index, layer) in measuredLayers.enumerated() {
+            let layerColor = colors[index]
+            for y in 0..<512 {
+                for x in 0..<512 {
+                    layer.bitmap.setColor(layerColor, atX: x, y: y)
+                }
+            }
+        }
+
+        var upperLayerIsVisible = true
+        let upperLayerID = try XCTUnwrap(measuredLayers.last).id
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            upperLayerIsVisible.toggle()
+            _ = editableImage.setLayerVisibility(
+                id: upperLayerID,
+                isVisible: upperLayerIsVisible
+            )
+
+            startMeasuring()
+            let composite = editableImage.compositedBitmap()
+            stopMeasuring()
+
+            XCTAssertNotNil(composite)
+        }
+    }
+
     /// Cropping resizes and offsets every layer together so their alignment is preserved.
     func testCropAppliesToEveryLayerAndPreservesAlignment() throws {
         let editableImage = try makeEditableImage(width: 4, height: 3)
