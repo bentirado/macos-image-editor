@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
     @State private var saveError: String?
+    @State private var layerToRename: UUID?
+    @State private var layerNameDraft = ""
     @State private var canvasViewport = CanvasViewport(
         canvasWidth: 1,
         canvasHeight: 1,
@@ -127,16 +129,22 @@ struct ContentView: View {
             Divider()
                 .zIndex(1)
 
-            ImageCanvas(
-                document: openedDocument,
-                editableImage: editableImage,
-                tool: canvasTool,
-                viewport: canvasViewport,
-                onSelectionChange: { canvasSelection = $0 }
-            )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                .zIndex(0)
+            HStack(spacing: 0) {
+                ImageCanvas(
+                    document: openedDocument,
+                    editableImage: editableImage,
+                    tool: canvasTool,
+                    viewport: canvasViewport,
+                    onSelectionChange: { canvasSelection = $0 }
+                )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .zIndex(0)
+
+                Divider()
+                layersPanel
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 600)
         .alert(
@@ -153,6 +161,26 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: {
             Text(saveError ?? "The image could not be saved.")
+        }
+        .alert(
+            "Rename Layer",
+            isPresented: Binding(
+                get: { layerToRename != nil },
+                set: { isPresented in
+                    if !isPresented { layerToRename = nil }
+                }
+            )
+        ) {
+            TextField("Layer Name", text: $layerNameDraft)
+            Button("Cancel", role: .cancel) { layerToRename = nil }
+            Button("Rename") {
+                if let layerToRename {
+                    _ = editableImage?.renameLayer(id: layerToRename, to: layerNameDraft)
+                }
+                layerToRename = nil
+            }
+        } message: {
+            Text("Enter a name for this layer.")
         }
         .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
         .focusedSceneValue(\.canvasToolBinding, $canvasTool)
@@ -196,6 +224,118 @@ struct ContentView: View {
             .fill(Color.primary.opacity(0.12))
             .frame(width: 1, height: 26)
             .padding(.horizontal, 2)
+    }
+
+    private var layersPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Layers")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    guard let editableImage else { return }
+                    _ = editableImage.addLayer(name: "Layer \(editableImage.layers.count + 1)")
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Add Layer")
+                .disabled(editableImage == nil)
+
+                Button {
+                    guard let editableImage else { return }
+                    _ = editableImage.deleteLayer(id: editableImage.activeLayerID)
+                } label: {
+                    Image(systemName: "minus")
+                }
+                .accessibilityLabel("Delete Active Layer")
+                .disabled(editableImage.map { $0.layers.count <= 1 } ?? true)
+            }
+
+            if let editableImage {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(Array(editableImage.layers.enumerated()).reversed(), id: \.element.id) { item in
+                            layerRow(
+                                item.element,
+                                stackIndex: item.offset,
+                                in: editableImage
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text("Open an image to add layers.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(width: 220)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.55))
+    }
+
+    private func layerRow(_ layer: EditableLayer, stackIndex: Int, in editableImage: EditableImage) -> some View {
+        HStack(spacing: 5) {
+            Button {
+                _ = editableImage.setLayerVisibility(id: layer.id, isVisible: !layer.isVisible)
+            } label: {
+                Image(systemName: layer.isVisible ? "eye" : "eye.slash")
+                    .frame(width: 18)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(layer.isVisible ? "Hide \(layer.name)" : "Show \(layer.name)")
+
+            Button {
+                _ = editableImage.setActiveLayer(id: layer.id)
+            } label: {
+                Text(layer.name)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Select \(layer.name)")
+            .accessibilityIdentifier("layer-select-\(layer.id.uuidString)")
+            .contextMenu {
+                Button("Rename") {
+                    layerNameDraft = layer.name
+                    layerToRename = layer.id
+                }
+            }
+
+            Button {
+                _ = editableImage.moveLayer(id: layer.id, toIndex: stackIndex + 1)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Move \(layer.name) Up")
+            .disabled(stackIndex >= editableImage.layers.count - 1)
+
+            Button {
+                _ = editableImage.moveLayer(id: layer.id, toIndex: stackIndex - 1)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Move \(layer.name) Down")
+            .disabled(stackIndex <= 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(editableImage.activeLayerID == layer.id
+                    ? Color.accentColor.opacity(0.16)
+                    : Color.clear)
+        }
+        .contentShape(Rectangle())
     }
 
     private func savePNG(isSaveAs: Bool = false) -> OpenImageReplacementPolicy.SaveOutcome {

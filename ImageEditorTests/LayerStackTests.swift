@@ -1,0 +1,742 @@
+import AppKit
+import XCTest
+@testable import ImageEditor
+
+/// Tests layer-stack editing, active-layer operations, and flattened output.
+final class LayerStackTests: XCTestCase {
+
+    /// Opening a flattened image creates one editable layer with the original pixels.
+    func testOpeningImageCreatesOneLayerWithSourcePixels() throws {
+        let sourceImage = NSImage(size: NSSize(width: 3, height: 2))
+        let sourceBitmap = try makeBitmap(width: 3, height: 2)
+        let sourceColor = color(red: 0.8, green: 0.2, blue: 0.1)
+        sourceBitmap.setColor(sourceColor, atX: 2, y: 1)
+        sourceImage.addRepresentation(sourceBitmap)
+        let editableImage = try XCTUnwrap(EditableImage(document: ImageDocument(
+            image: sourceImage,
+            sourceURL: URL(fileURLWithPath: "/tmp/layer-stack-test.png")
+        )))
+        let sourceSamples = try XCTUnwrap(pixelSamples(atX: 2, y: 1, in: sourceBitmap))
+
+        XCTAssertEqual(editableImage.layers.count, 1)
+        let layer = try XCTUnwrap(editableImage.layers.first)
+        XCTAssertEqual(layer.bitmap.pixelsWide, 3)
+        XCTAssertEqual(layer.bitmap.pixelsHigh, 2)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 2, y: 1, in: layer.bitmap)), sourceSamples)
+        XCTAssertEqual(editableImage.activeLayerID, layer.id)
+    }
+
+    /// New layers are transparent, match the canvas size, and become active above the prior active layer.
+    func testAddLayerCreatesTransparentLayerAboveActiveLayer() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 2)
+        let originalLayer = try XCTUnwrap(editableImage.layers.first)
+        let layerColor = color(red: 0.2, green: 0.4, blue: 0.8)
+        originalLayer.bitmap.setColor(layerColor, atX: 1, y: 1)
+        let originalSamples = try XCTUnwrap(pixelSamples(atX: 1, y: 1, in: originalLayer.bitmap))
+
+        editableImage.addLayer(name: "Overlay")
+
+        XCTAssertEqual(editableImage.layers.count, 2)
+        let overlay = try XCTUnwrap(editableImage.layers.last)
+        XCTAssertEqual(overlay.name, "Overlay")
+        XCTAssertEqual(overlay.bitmap.pixelsWide, 3)
+        XCTAssertEqual(overlay.bitmap.pixelsHigh, 2)
+        let overlayAlpha = try XCTUnwrap(overlay.bitmap.colorAt(x: 1, y: 1)).alphaComponent
+        XCTAssertEqual(overlayAlpha, 0, accuracy: 0.01)
+        XCTAssertEqual(editableImage.activeLayerID, overlay.id)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 1, y: 1, in: originalLayer.bitmap)), originalSamples)
+    }
+
+    /// A failed floating-edit commit leaves the layer stack, active layer, and previews untouched.
+    func testAddLayerPreservesStateWhenFloatingEditCommitFails() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 2)
+        let originalLayer = try XCTUnwrap(editableImage.layers.first)
+        let selection = Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )
+        let move = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        let pasteSource = try makeBitmap(width: 1, height: 1)
+        pasteSource.setColor(color(red: 0.2, green: 0.5, blue: 0.9), atX: 0, y: 0)
+        let paste = try XCTUnwrap(editableImage.beginPixelPaste(pasteSource))
+        editableImage.setFloatingPixelMove(move)
+        editableImage.setFloatingPixelPaste(paste)
+
+        let layerIDsBeforeAdd = editableImage.layers.map(\.id)
+        let activeLayerIDBeforeAdd = editableImage.activeLayerID
+
+        let returnedLayer = editableImage.addLayer(name: "Should Not Be Added")
+
+        XCTAssertEqual(editableImage.layers.map(\.id), layerIDsBeforeAdd)
+        XCTAssertEqual(editableImage.activeLayerID, activeLayerIDBeforeAdd)
+        XCTAssertTrue(returnedLayer === originalLayer)
+        XCTAssertTrue(editableImage.floatingPixelMove === move)
+        XCTAssertTrue(editableImage.floatingPixelPaste === paste)
+    }
+
+    /// Renaming a layer preserves its identity, and selecting another layer changes only the active layer.
+    func testRenameLayerAndSelectActiveLayer() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 2)
+        let originalLayer = try XCTUnwrap(editableImage.layers.first)
+        editableImage.addLayer(name: "Overlay")
+        let overlay = try XCTUnwrap(editableImage.layers.last)
+
+        XCTAssertTrue(editableImage.renameLayer(id: overlay.id, to: "Retouch"))
+        XCTAssertEqual(overlay.name, "Retouch")
+        XCTAssertTrue(editableImage.setActiveLayer(id: originalLayer.id))
+        XCTAssertEqual(editableImage.activeLayerID, originalLayer.id)
+        XCTAssertFalse(editableImage.setActiveLayer(id: UUID()))
+        XCTAssertFalse(editableImage.renameLayer(id: UUID(), to: "Missing"))
+    }
+
+    /// Switching layers commits a floating paste to its original layer before activating the target.
+    func testSwitchingLayersCommitsFloatingPasteToOriginalLayer() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let originalLayer = try XCTUnwrap(editableImage.layers.first)
+        let targetLayer = editableImage.addLayer(name: "Target")
+        XCTAssertTrue(editableImage.setActiveLayer(id: originalLayer.id))
+
+        let blue = color(red: 0, green: 0, blue: 1)
+        let pasteSource = try makeBitmap(width: 1, height: 1)
+        pasteSource.setColor(blue, atX: 0, y: 0)
+        let paste = try XCTUnwrap(editableImage.beginPixelPaste(pasteSource))
+        editableImage.setFloatingPixelPaste(paste)
+        XCTAssertTrue(editableImage.floatingPixelPaste === paste)
+        assertColor(blue, equals: paste.pixelRegion.colorAt(x: 0, y: 0))
+        XCTAssertEqual(try XCTUnwrap(originalLayer.bitmap.colorAt(x: 1, y: 0)).alphaComponent, 0, accuracy: 0.01)
+
+        XCTAssertTrue(editableImage.setActiveLayer(id: targetLayer.id))
+
+        XCTAssertEqual(editableImage.activeLayerID, targetLayer.id)
+        XCTAssertNil(editableImage.floatingPixelPaste)
+        XCTAssertTrue(editableImage.setActiveLayer(id: originalLayer.id))
+        XCTAssertNil(editableImage.floatingPixelPaste)
+        assertColor(blue, equals: originalLayer.bitmap.colorAt(x: 1, y: 0))
+        XCTAssertEqual(try XCTUnwrap(originalLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0, accuracy: 0.01)
+    }
+
+    /// Deleting the active layer discards its floating paste and selects the remaining layer.
+    func testDeletingActiveLayerDiscardsFloatingPasteAndSelectsRemainingLayer() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let remainingLayer = try XCTUnwrap(editableImage.layers.first)
+        let red = color(red: 1, green: 0, blue: 0)
+        for x in 0..<3 {
+            remainingLayer.bitmap.setColor(red, atX: x, y: 0)
+        }
+        let remainingSamples = try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: remainingLayer.bitmap))
+        let deletedLayer = editableImage.addLayer(name: "Paste Preview")
+
+        let pasteSource = try makeBitmap(width: 1, height: 1)
+        pasteSource.setColor(color(red: 0, green: 0, blue: 1), atX: 0, y: 0)
+        let paste = try XCTUnwrap(editableImage.beginPixelPaste(pasteSource))
+        editableImage.setFloatingPixelPaste(paste)
+        XCTAssertTrue(editableImage.floatingPixelPaste === paste)
+        assertColor(color(red: 0, green: 0, blue: 1), equals: paste.pixelRegion.colorAt(x: 0, y: 0))
+        XCTAssertEqual(try XCTUnwrap(deletedLayer.bitmap.colorAt(x: 1, y: 0)).alphaComponent, 0, accuracy: 0.01)
+
+        XCTAssertTrue(editableImage.deleteLayer(id: deletedLayer.id))
+
+        XCTAssertEqual(editableImage.layers.map(\.id), [remainingLayer.id])
+        XCTAssertEqual(editableImage.activeLayerID, remainingLayer.id)
+        XCTAssertNil(editableImage.floatingPixelPaste)
+        XCTAssertNil(editableImage.selectionAfterHistoryAction)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: remainingLayer.bitmap)), remainingSamples)
+        XCTAssertEqual(try XCTUnwrap(deletedLayer.bitmap.colorAt(x: 1, y: 0)).alphaComponent, 0, accuracy: 0.01)
+        assertColor(red, equals: try XCTUnwrap(editableImage.compositedBitmap()).colorAt(x: 1, y: 0))
+    }
+
+    /// Layer visibility and bottom-to-top ordering determine source-over compositing.
+    func testCompositedBitmapRespectsVisibilityAndLayerOrder() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let red = color(red: 1, green: 0, blue: 0)
+        let blue = color(red: 0, green: 0, blue: 1)
+        lowerLayer.bitmap.setColor(red, atX: 0, y: 0)
+        editableImage.addLayer(name: "Blue")
+        let upperLayer = try XCTUnwrap(editableImage.layers.last)
+        upperLayer.bitmap.setColor(blue, atX: 0, y: 0)
+
+        var composite = try XCTUnwrap(editableImage.compositedBitmap())
+        assertColor(blue, equals: composite.colorAt(x: 0, y: 0))
+
+        XCTAssertTrue(editableImage.setLayerVisibility(id: upperLayer.id, isVisible: false))
+        composite = try XCTUnwrap(editableImage.compositedBitmap())
+        assertColor(red, equals: composite.colorAt(x: 0, y: 0))
+
+        XCTAssertTrue(editableImage.setLayerVisibility(id: upperLayer.id, isVisible: true))
+        XCTAssertTrue(editableImage.moveLayer(id: upperLayer.id, toIndex: 0))
+        composite = try XCTUnwrap(editableImage.compositedBitmap())
+        assertColor(red, equals: composite.colorAt(x: 0, y: 0))
+    }
+
+    /// Translucent layers use source-over color and alpha when composited over opaque and transparent pixels.
+    func testCompositedBitmapUsesSourceOverForTranslucentPixels() throws {
+        let opaqueDocument = try makeEditableImage(width: 1, height: 1)
+        let baseLayer = try XCTUnwrap(opaqueDocument.layers.first)
+        baseLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let translucentBlueLayer = opaqueDocument.addLayer(name: "Translucent blue")
+        translucentBlueLayer.bitmap.setColor(
+            NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 0.5),
+            atX: 0,
+            y: 0
+        )
+
+        let opaqueComposite = try XCTUnwrap(opaqueDocument.compositedBitmap())
+        assertColor(
+            NSColor(deviceRed: 0.5, green: 0, blue: 0.5, alpha: 1),
+            equals: opaqueComposite.colorAt(x: 0, y: 0)
+        )
+
+        let transparentDocument = try makeEditableImage(width: 1, height: 1)
+        let transparentBlueLayer = transparentDocument.addLayer(name: "Translucent blue")
+        transparentBlueLayer.bitmap.setColor(
+            NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 0.5),
+            atX: 0,
+            y: 0
+        )
+
+        let transparentComposite = try XCTUnwrap(transparentDocument.compositedBitmap())
+        assertColor(
+            NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 0.5),
+            equals: transparentComposite.colorAt(x: 0, y: 0)
+        )
+    }
+
+    /// PNG export preserves source-over RGB and alpha values for a translucent layer.
+    func testPNGExportPreservesTranslucentSourceOverPixelSamples() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let baseLayer = try XCTUnwrap(editableImage.layers.first)
+        baseLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let translucentBlueLayer = editableImage.addLayer(name: "Translucent blue")
+        translucentBlueLayer.bitmap.setColor(
+            NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 0.5),
+            atX: 0,
+            y: 0
+        )
+
+        let data = try XCTUnwrap(ImageExporter.pngData(from: editableImage))
+        let exported = try XCTUnwrap(NSBitmapImageRep(data: data))
+        let samples = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: exported))
+        XCTAssertEqual(samples.count, 4)
+        XCTAssertEqual(samples[0], 128, accuracy: 2)
+        XCTAssertEqual(samples[1], 0, accuracy: 1)
+        XCTAssertEqual(samples[2], 128, accuracy: 2)
+        XCTAssertEqual(samples[3], 255, accuracy: 1)
+    }
+
+    /// Histories across every layer share one configurable document-wide retained-memory budget.
+    func testUndoMemoryBudgetIsSharedAcrossLayers() throws {
+        let editableImage = try makeEditableImage(width: 8, height: 1, undoMemoryLimitInBytes: 192)
+        let firstLayer = try XCTUnwrap(editableImage.layers.first)
+        firstLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        try commitOnePixelMove(editableImage, fromX: 0, byX: 1)
+
+        let secondLayer = editableImage.addLayer(name: "Second")
+        secondLayer.bitmap.setColor(color(red: 0, green: 1, blue: 0), atX: 2, y: 0)
+        try commitOnePixelMove(editableImage, fromX: 2, byX: 1)
+
+        let thirdLayer = editableImage.addLayer(name: "Third")
+        thirdLayer.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 4, y: 0)
+        try commitOnePixelMove(editableImage, fromX: 4, byX: 1)
+
+        XCTAssertLessThanOrEqual(editableImage.retainedUndoMemoryInBytes, 192)
+        XCTAssertGreaterThan(editableImage.retainedUndoMemoryInBytes, 0)
+    }
+
+    /// PNG export flattens visible layers in stack order without changing the layer data.
+    func testPNGExportFlattensVisibleLayers() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let red = color(red: 1, green: 0, blue: 0)
+        let blue = color(red: 0, green: 0, blue: 1)
+        lowerLayer.bitmap.setColor(red, atX: 0, y: 0)
+        editableImage.addLayer(name: "Blue")
+        let upperLayer = try XCTUnwrap(editableImage.layers.last)
+        upperLayer.bitmap.setColor(blue, atX: 0, y: 0)
+        XCTAssertTrue(editableImage.setLayerVisibility(id: upperLayer.id, isVisible: false))
+        let expectedComposite = try XCTUnwrap(editableImage.compositedBitmap())
+        let expectedSamples = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: expectedComposite))
+        let hiddenLayerSamples = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: upperLayer.bitmap))
+
+        let data = try XCTUnwrap(ImageExporter.pngData(from: editableImage))
+        let exported = try XCTUnwrap(NSBitmapImageRep(data: data))
+
+        XCTAssertEqual(exported.pixelsWide, 1)
+        XCTAssertEqual(exported.pixelsHigh, 1)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: exported)), expectedSamples)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: upperLayer.bitmap)), hiddenLayerSamples)
+    }
+
+    /// Hidden active layers do not contribute a floating move to the PNG composite.
+    func testPNGExportExcludesFloatingMoveFromHiddenActiveLayer() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let red = color(red: 1, green: 0, blue: 0)
+        for x in 0..<3 {
+            lowerLayer.bitmap.setColor(red, atX: x, y: 0)
+        }
+
+        let upperLayer = editableImage.addLayer(name: "Overlay")
+        upperLayer.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 0, y: 0)
+        let selection = Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )
+        let move = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        _ = move.setOffset(byX: 1, byY: 0)
+        editableImage.setFloatingPixelMove(move)
+        XCTAssertTrue(editableImage.setLayerVisibility(id: upperLayer.id, isVisible: false))
+        let expected = try XCTUnwrap(editableImage.compositedBitmap())
+
+        let data = try XCTUnwrap(ImageExporter.pngData(from: editableImage))
+        let exported = try XCTUnwrap(NSBitmapImageRep(data: data))
+
+        for x in 0..<3 {
+            XCTAssertEqual(
+                try XCTUnwrap(pixelSamples(atX: x, y: 0, in: exported)),
+                try XCTUnwrap(pixelSamples(atX: x, y: 0, in: expected))
+            )
+        }
+    }
+
+    /// Hidden active layers do not contribute a floating paste to the PNG composite.
+    func testPNGExportExcludesFloatingPasteFromHiddenActiveLayer() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        for x in 0..<3 {
+            lowerLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: x, y: 0)
+        }
+        let upperLayer = editableImage.addLayer(name: "Overlay")
+        let pasteSource = try makeBitmap(width: 1, height: 1)
+        pasteSource.setColor(color(red: 0, green: 0, blue: 1), atX: 0, y: 0)
+        let paste = try XCTUnwrap(editableImage.beginPixelPaste(pasteSource))
+        editableImage.setFloatingPixelPaste(paste)
+        XCTAssertTrue(editableImage.setLayerVisibility(id: upperLayer.id, isVisible: false))
+        let expected = try XCTUnwrap(editableImage.compositedBitmap())
+
+        let data = try XCTUnwrap(ImageExporter.pngData(from: editableImage))
+        let exported = try XCTUnwrap(NSBitmapImageRep(data: data))
+
+        for x in 0..<3 {
+            XCTAssertEqual(
+                try XCTUnwrap(pixelSamples(atX: x, y: 0, in: exported)),
+                try XCTUnwrap(pixelSamples(atX: x, y: 0, in: expected))
+            )
+        }
+    }
+
+    /// Pixel edits affect only the active layer and expose lower-layer pixels at cleared areas.
+    func testPixelMoveEditsOnlyActiveLayer() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let red = color(red: 1, green: 0, blue: 0)
+        let blue = color(red: 0, green: 0, blue: 1)
+        for x in 0..<3 {
+            lowerLayer.bitmap.setColor(red, atX: x, y: 0)
+        }
+
+        editableImage.addLayer(name: "Blue")
+        let upperLayer = try XCTUnwrap(editableImage.layers.last)
+        upperLayer.bitmap.setColor(blue, atX: 0, y: 0)
+        let compositeBeforeMove = try XCTUnwrap(editableImage.compositedBitmap())
+        assertColor(blue, equals: compositeBeforeMove.colorAt(x: 0, y: 0))
+        let selection = Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )
+
+        XCTAssertEqual(editableImage.movePixels(in: selection, byX: 1, byY: 0), PixelOffset(x: 1, y: 0))
+
+        let sourceAlpha = try XCTUnwrap(upperLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent
+        XCTAssertEqual(sourceAlpha, 0, accuracy: 0.01)
+        assertColor(blue, equals: upperLayer.bitmap.colorAt(x: 1, y: 0))
+        assertColor(red, equals: lowerLayer.bitmap.colorAt(x: 0, y: 0))
+        assertColor(red, equals: lowerLayer.bitmap.colorAt(x: 1, y: 0))
+        let compositeAfterMove = try XCTUnwrap(editableImage.compositedBitmap())
+        assertColor(red, equals: compositeAfterMove.colorAt(x: 0, y: 0))
+        assertColor(blue, equals: compositeAfterMove.colorAt(x: 1, y: 0))
+    }
+
+    /// A floating move on a lower layer stays behind opaque pixels on visible upper layers.
+    func testFloatingMovePreviewKeepsUpperLayerAboveLowerLayerMove() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let movedRed = color(red: 1, green: 0, blue: 0)
+        let underlayGreen = color(red: 0, green: 1, blue: 0)
+        let upperBlue = color(red: 0, green: 0, blue: 1)
+        lowerLayer.bitmap.setColor(movedRed, atX: 0, y: 0)
+        lowerLayer.bitmap.setColor(underlayGreen, atX: 1, y: 0)
+        let upperLayer = editableImage.addLayer(name: "Upper")
+        upperLayer.bitmap.setColor(upperBlue, atX: 1, y: 0)
+        let lowerSourceBefore = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: lowerLayer.bitmap))
+        let lowerDestinationBefore = try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: lowerLayer.bitmap))
+        let upperPixelsBefore = try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: upperLayer.bitmap))
+        let selection = Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        _ = session.setOffset(byX: 1, byY: 0)
+        editableImage.setFloatingPixelMove(session)
+
+        let preview = try XCTUnwrap(editableImage.compositedBitmap(forPixelMovePreview: session))
+
+        assertColor(upperBlue, equals: preview.colorAt(x: 1, y: 0))
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: lowerLayer.bitmap)), lowerSourceBefore)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: lowerLayer.bitmap)), lowerDestinationBefore)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: upperLayer.bitmap)), upperPixelsBefore)
+    }
+
+    /// A floating move on an upper layer remains above lower-layer pixels and does not mutate either layer.
+    func testFloatingMovePreviewKeepsUpperLayerMoveAboveLowerLayer() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let lowerGreen = color(red: 0, green: 1, blue: 0)
+        let movedBlue = color(red: 0, green: 0, blue: 1)
+        lowerLayer.bitmap.setColor(lowerGreen, atX: 0, y: 0)
+        lowerLayer.bitmap.setColor(lowerGreen, atX: 1, y: 0)
+        let upperLayer = editableImage.addLayer(name: "Upper")
+        upperLayer.bitmap.setColor(movedBlue, atX: 0, y: 0)
+        let lowerSourceBefore = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: lowerLayer.bitmap))
+        let lowerDestinationBefore = try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: lowerLayer.bitmap))
+        let upperPixelsBefore = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: upperLayer.bitmap))
+        XCTAssertTrue(editableImage.setActiveLayer(id: upperLayer.id))
+        let selection = Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        _ = session.setOffset(byX: 1, byY: 0)
+        editableImage.setFloatingPixelMove(session)
+
+        let preview = try XCTUnwrap(editableImage.compositedBitmap(forPixelMovePreview: session))
+
+        assertColor(movedBlue, equals: preview.colorAt(x: 1, y: 0))
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: lowerLayer.bitmap)), lowerSourceBefore)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: lowerLayer.bitmap)), lowerDestinationBefore)
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: upperLayer.bitmap)), upperPixelsBefore)
+    }
+
+    /// Measures first-draw cost for a selected region in a 1024×1024 two-layer image.
+    func testMeasureLargeLayerMovePreviewComposite() throws {
+        let sourceBitmap = try makeBitmap(width: 1024, height: 1024)
+        let sourceImage = NSImage(size: sourceBitmap.size)
+        sourceImage.addRepresentation(sourceBitmap)
+        let document = ImageDocument(
+            image: sourceImage,
+            sourceURL: URL(fileURLWithPath: "/tmp/layer-preview-performance.png")
+        )
+        let selection = Selection(
+            x: 128,
+            y: 128,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 256, height: 256))
+        )
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            let editableImage = try? XCTUnwrap(EditableImage(document: document))
+            guard let editableImage else {
+                XCTFail("Expected an editable image")
+                return
+            }
+            editableImage.addLayer(name: "Overlay")
+            guard let session = editableImage.beginPixelMove(in: selection) else {
+                XCTFail("Expected a floating pixel-move session")
+                return
+            }
+
+            startMeasuring()
+            let previewImage = editableImage.nsImage(forPixelMovePreview: session)
+            stopMeasuring()
+
+            XCTAssertNotNil(previewImage)
+        }
+    }
+
+    /// Measures compositor memory and setup scaling on a 4K two-layer image without a timing threshold.
+    func testMeasureFourKLayerMovePreviewComposite() throws {
+        let sourceBitmap = try makeBitmap(width: 4096, height: 4096)
+        let sourceImage = NSImage(size: sourceBitmap.size)
+        sourceImage.addRepresentation(sourceBitmap)
+        let document = ImageDocument(
+            image: sourceImage,
+            sourceURL: URL(fileURLWithPath: "/tmp/layer-preview-4k-performance.png")
+        )
+        let selection = Selection(
+            x: 512,
+            y: 512,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1024, height: 1024))
+        )
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            let editableImage = try? XCTUnwrap(EditableImage(document: document))
+            guard let editableImage else {
+                XCTFail("Expected an editable image")
+                return
+            }
+            editableImage.addLayer(name: "Overlay")
+            guard let session = editableImage.beginPixelMove(in: selection) else {
+                XCTFail("Expected a floating pixel-move session")
+                return
+            }
+
+            startMeasuring()
+            let previewImage = editableImage.nsImage(forPixelMovePreview: session)
+            stopMeasuring()
+
+            XCTAssertNotNil(previewImage)
+        }
+    }
+
+    /// Cropping resizes and offsets every layer together so their alignment is preserved.
+    func testCropAppliesToEveryLayerAndPreservesAlignment() throws {
+        let editableImage = try makeEditableImage(width: 4, height: 3)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let lowerColor = color(red: 0.9, green: 0.1, blue: 0.1)
+        lowerLayer.bitmap.setColor(lowerColor, atX: 2, y: 1)
+        editableImage.addLayer(name: "Overlay")
+        let upperLayer = try XCTUnwrap(editableImage.layers.last)
+        let upperColor = color(red: 0.1, green: 0.9, blue: 0.1)
+        upperLayer.bitmap.setColor(upperColor, atX: 2, y: 1)
+        let crop = Selection(
+            x: 1,
+            y: 1,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2))
+        )
+
+        XCTAssertTrue(editableImage.crop(to: crop))
+
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertEqual(lowerLayer.bitmap.pixelsWide, 2)
+        XCTAssertEqual(upperLayer.bitmap.pixelsHigh, 2)
+        assertColor(lowerColor, equals: lowerLayer.bitmap.colorAt(x: 1, y: 0))
+        assertColor(upperColor, equals: upperLayer.bitmap.colorAt(x: 1, y: 0))
+    }
+
+    /// A layer added after crop remains aligned when document-wide crop undo and redo run.
+    func testUndoAndRedoCropAfterAddingLayerPreservesLayerAlignment() throws {
+        let editableImage = try makeEditableImage(width: 4, height: 3)
+        let crop = Selection(
+            x: 1,
+            y: 1,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2))
+        )
+        XCTAssertTrue(editableImage.crop(to: crop))
+
+        let addedLayer = editableImage.addLayer(name: "After crop")
+        let green = color(red: 0, green: 1, blue: 0)
+        addedLayer.bitmap.setColor(green, atX: 1, y: 0)
+
+        XCTAssertTrue(editableImage.canUndoPixelMove)
+        XCTAssertTrue(editableImage.undoPixelMove())
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 4, height: 3))
+        XCTAssertEqual(addedLayer.bitmap.pixelsWide, 4)
+        XCTAssertEqual(addedLayer.bitmap.pixelsHigh, 3)
+        assertColor(green, equals: addedLayer.bitmap.colorAt(x: 2, y: 1))
+        XCTAssertEqual(
+            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
+            0,
+            accuracy: 0.01
+        )
+
+        XCTAssertTrue(editableImage.canRedoPixelMove)
+        XCTAssertTrue(editableImage.redoPixelMove())
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertEqual(addedLayer.bitmap.pixelsWide, 2)
+        XCTAssertEqual(addedLayer.bitmap.pixelsHigh, 2)
+        assertColor(green, equals: addedLayer.bitmap.colorAt(x: 1, y: 0))
+    }
+
+    /// A layer added after multiple crops follows each shared undo and redo while remaining transparent outside its content.
+    func testUndoAndRedoMultipleCropsAfterAddingLayerPreservesAlignmentAndTransparency() throws {
+        let editableImage = try makeEditableImage(width: 8, height: 6)
+        let firstCrop = Selection(
+            x: 1,
+            y: 1,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 6, height: 4))
+        )
+        let secondCrop = Selection(
+            x: 2,
+            y: 1,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 3, height: 2))
+        )
+        XCTAssertTrue(editableImage.crop(to: firstCrop))
+        XCTAssertTrue(editableImage.crop(to: secondCrop))
+
+        let addedLayer = editableImage.addLayer(name: "After two crops")
+        let retainedColor = color(red: 0.2, green: 0.7, blue: 0.9)
+        addedLayer.bitmap.setColor(retainedColor, atX: 1, y: 0)
+
+        XCTAssertTrue(editableImage.undoPixelMove(), "The most recent crop should undo first")
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 6, height: 4))
+        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 3, y: 1))
+        XCTAssertEqual(
+            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
+            0,
+            accuracy: 0.01
+        )
+
+        XCTAssertTrue(editableImage.canUndoPixelMove, "The earlier crop should remain undoable")
+        XCTAssertTrue(editableImage.undoPixelMove(), "The first crop should undo after the second")
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 8, height: 6))
+        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 4, y: 2))
+        XCTAssertEqual(
+            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
+            0,
+            accuracy: 0.01
+        )
+
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should reapply the first crop")
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 6, height: 4))
+        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 3, y: 1))
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should then reapply the second crop")
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 3, height: 2))
+        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 1, y: 0))
+        XCTAssertEqual(
+            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 2, y: 1)).alphaComponent,
+            0,
+            accuracy: 0.01
+        )
+    }
+
+    /// Crop history is unavailable on a new layer until later edits on other layers are undone.
+    func testCropUndoAvailabilityFollowsPerLayerEditOrderAfterAddingLayer() throws {
+        let editableImage = try makeEditableImage(width: 5, height: 2)
+        let originalLayer = try XCTUnwrap(editableImage.layers.first)
+        originalLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 1, y: 0)
+        let crop = Selection(
+            x: 1,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 3, height: 2))
+        )
+        XCTAssertTrue(editableImage.crop(to: crop))
+
+        let movedColor = try XCTUnwrap(originalLayer.bitmap.colorAt(x: 0, y: 0))
+        XCTAssertEqual(editableImage.movePixels(in: Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        ), byX: 1, byY: 0), PixelOffset(x: 1, y: 0))
+        XCTAssertEqual(
+            try XCTUnwrap(originalLayer.bitmap.colorAt(x: 1, y: 0)).redComponent,
+            movedColor.redComponent,
+            accuracy: 0.01
+        )
+
+        let addedLayer = editableImage.addLayer(name: "After edit")
+        XCTAssertFalse(editableImage.canUndoPixelMove)
+        XCTAssertFalse(editableImage.undoPixelMove())
+
+        XCTAssertTrue(editableImage.setActiveLayer(id: originalLayer.id))
+        XCTAssertTrue(editableImage.canUndoPixelMove)
+        XCTAssertTrue(editableImage.undoPixelMove(), "The later move on the original layer should undo first")
+        XCTAssertTrue(editableImage.canUndoPixelMove, "The document crop is now the next shared action")
+        XCTAssertTrue(editableImage.undoPixelMove(), "The crop should undo after the later move")
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 5, height: 2))
+        XCTAssertEqual(addedLayer.bitmap.pixelsWide, 5)
+        XCTAssertEqual(addedLayer.bitmap.pixelsHigh, 2)
+        XCTAssertEqual(
+            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
+            0,
+            accuracy: 0.01
+        )
+    }
+
+    /// Deleting the active layer selects an adjacent layer, and the final layer cannot be deleted.
+    func testDeleteLayerSelectsRemainingLayerAndPreservesMinimumOne() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 2)
+        let originalLayer = try XCTUnwrap(editableImage.layers.first)
+        editableImage.addLayer(name: "Overlay")
+        let overlay = try XCTUnwrap(editableImage.layers.last)
+
+        XCTAssertTrue(editableImage.deleteLayer(id: overlay.id))
+        XCTAssertEqual(editableImage.layers.map { $0.id }, [originalLayer.id])
+        XCTAssertEqual(editableImage.activeLayerID, originalLayer.id)
+        XCTAssertFalse(editableImage.deleteLayer(id: originalLayer.id))
+        XCTAssertEqual(editableImage.layers.count, 1)
+    }
+
+    private func makeEditableImage(
+        width: Int,
+        height: Int,
+        undoMemoryLimitInBytes: Int? = nil
+    ) throws -> EditableImage {
+        let image = NSImage(size: NSSize(width: width, height: height))
+        let bitmap = try makeBitmap(width: width, height: height)
+        bitmap.size = image.size
+        image.addRepresentation(bitmap)
+        let document = ImageDocument(
+            image: image,
+            sourceURL: URL(fileURLWithPath: "/tmp/layer-stack-test.png")
+        )
+        if let undoMemoryLimitInBytes {
+            return try XCTUnwrap(EditableImage(
+                document: document,
+                undoMemoryLimitInBytes: undoMemoryLimitInBytes
+            ))
+        }
+        return try XCTUnwrap(EditableImage(document: document))
+    }
+
+    private func commitOnePixelMove(_ editableImage: EditableImage, fromX: Int, byX: Int) throws {
+        let selection = Selection(
+            x: Double(fromX),
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )
+        let session = try XCTUnwrap(editableImage.beginPixelMove(in: selection))
+        _ = session.setOffset(byX: byX, byY: 0)
+        editableImage.setFloatingPixelMove(session)
+        XCTAssertTrue(editableImage.commitFloatingPixelMove())
+    }
+
+    private func makeBitmap(width: Int, height: Int) throws -> NSBitmapImageRep {
+        try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+    }
+
+    private func color(red: CGFloat, green: CGFloat, blue: CGFloat) -> NSColor {
+        NSColor(deviceRed: red, green: green, blue: blue, alpha: 1)
+    }
+
+    private func pixelSamples(atX x: Int, y: Int, in bitmap: NSBitmapImageRep) -> [Int]? {
+        var samples = [Int](repeating: 0, count: bitmap.samplesPerPixel)
+        let copied = samples.withUnsafeMutableBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else { return false }
+            bitmap.getPixel(baseAddress, atX: x, y: y)
+            return true
+        }
+        return copied ? samples : nil
+    }
+
+    private func assertColor(
+        _ expected: NSColor,
+        equals actualColor: NSColor?,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let actual = actualColor?.usingColorSpace(.deviceRGB),
+              let expected = expected.usingColorSpace(.deviceRGB) else {
+            XCTFail("Expected device RGB colors", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.alphaComponent, expected.alphaComponent, accuracy: 0.01, file: file, line: line)
+    }
+}

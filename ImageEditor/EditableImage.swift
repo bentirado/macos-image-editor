@@ -143,30 +143,853 @@ final class PixelPasteSession {
     }
 }
 
-/// Owns an editable bitmap copy so pixel operations can leave the source image untouched.
+/// A named raster layer that retains its pixels and pixel-edit history.
+@Observable
+final class EditableLayer: Identifiable {
+    let id: UUID
+    var name: String
+    var isVisible: Bool
+    fileprivate let state: LayerEditingState
+
+    var bitmap: NSBitmapImageRep { state.bitmap }
+
+    fileprivate init(
+        name: String,
+        bitmap: NSBitmapImageRep,
+        id: UUID = UUID(),
+        undoMemoryLimitInBytes: Int = PixelMoveUndoHistory.defaultMemoryLimitInBytes
+    ) {
+        self.id = id
+        self.name = name
+        self.isVisible = true
+        self.state = LayerEditingState(bitmap: bitmap, undoMemoryLimitInBytes: undoMemoryLimitInBytes)
+    }
+}
+
+@Observable
+fileprivate final class LayerEditingState {
+    var bitmap: NSBitmapImageRep
+    var imageWrapper: NSImage
+    var floatingPixelMove: PixelMoveSession?
+    var floatingPixelPaste: PixelPasteSession?
+    @ObservationIgnored let pixelMoveHistory: PixelMoveUndoHistory
+    var revision = 0
+    var selectionAfterHistoryAction: Selection?
+    var selectionRestoreVersion = 0
+    var committedStateToken: UUID
+    var savedStateToken: UUID
+
+    var visibleStateToken: UUID {
+        guard let session = floatingPixelMove,
+              session.offset != PixelOffset(x: 0, y: 0) else {
+            return committedStateToken
+        }
+        return session.stateToken
+    }
+
+    init(
+        bitmap: NSBitmapImageRep,
+        undoMemoryLimitInBytes: Int = PixelMoveUndoHistory.defaultMemoryLimitInBytes
+    ) {
+        self.bitmap = bitmap
+        pixelMoveHistory = PixelMoveUndoHistory(memoryLimitInBytes: undoMemoryLimitInBytes)
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        imageWrapper = image
+        let initialState = UUID()
+        committedStateToken = initialState
+        savedStateToken = initialState
+    }
+}
+
+/// Owns an editable bottom-to-top raster layer stack and pixel operations on its active layer.
 @Observable
 final class EditableImage {
-    private(set) var bitmap: NSBitmapImageRep
-    private var imageWrapper: NSImage
-    private(set) var floatingPixelMove: PixelMoveSession?
-    private(set) var floatingPixelPaste: PixelPasteSession?
-    @ObservationIgnored
-    private let pixelMoveHistory = PixelMoveUndoHistory()
+    private(set) var layers: [EditableLayer]
+    private var activeLayerIndex: Int
+    private var layerStackStateToken: UUID
+    private var savedLayerStackStateToken: UUID
+    private let undoMemoryLimitInBytes: Int
+    private var cachedCompositeBitmap: NSBitmapImageRep?
+    private var cachedCompositeImage: NSImage?
+    private var cachedMoveBackground: (sessionID: UUID, image: NSImage)?
+    private var cachedMoveForeground: (sessionID: UUID, image: NSImage)?
 
-    /// Increments after pixel state or floating-preview state changes.
-    private(set) var revision = 0
+    private var activeLayer: EditableLayer { layers[activeLayerIndex] }
+    private(set) var bitmap: NSBitmapImageRep {
+        get { activeLayer.state.bitmap }
+        set { activeLayer.state.bitmap = newValue }
+    }
+    private(set) var floatingPixelMove: PixelMoveSession? {
+        get { activeLayer.state.floatingPixelMove }
+        set { activeLayer.state.floatingPixelMove = newValue }
+    }
+    private(set) var floatingPixelPaste: PixelPasteSession? {
+        get { activeLayer.state.floatingPixelPaste }
+        set { activeLayer.state.floatingPixelPaste = newValue }
+    }
+    private var pixelMoveHistory: PixelMoveUndoHistory { activeLayer.state.pixelMoveHistory }
+    private(set) var revision: Int {
+        get { activeLayer.state.revision }
+        set { activeLayer.state.revision = newValue }
+    }
+    private(set) var selectionAfterHistoryAction: Selection? {
+        get { activeLayer.state.selectionAfterHistoryAction }
+        set { activeLayer.state.selectionAfterHistoryAction = newValue }
+    }
+    private(set) var selectionRestoreVersion: Int {
+        get { activeLayer.state.selectionRestoreVersion }
+        set { activeLayer.state.selectionRestoreVersion = newValue }
+    }
+    private var committedStateToken: UUID {
+        get { activeLayer.state.committedStateToken }
+        set { activeLayer.state.committedStateToken = newValue }
+    }
+    private var savedStateToken: UUID {
+        get { activeLayer.state.savedStateToken }
+        set { activeLayer.state.savedStateToken = newValue }
+    }
 
-    /// Selection bounds requested by the latest undo or redo action.
-    private(set) var selectionAfterHistoryAction: Selection?
+    /// Returns a cached composite of visible layers, with bottom layers drawn first.
+    var nsImage: NSImage {
+        if let cachedCompositeImage { return cachedCompositeImage }
+        let image = NSImage(size: bitmap.size)
+        if let composite = compositedBitmap() {
+            image.addRepresentation(composite)
+        }
+        cachedCompositeImage = image
+        return image
+    }
 
-    /// Increments once for each selection restore request for the canvas to consume.
-    private(set) var selectionRestoreVersion = 0
+    /// Stable identity of the currently active layer.
+    var activeLayerID: UUID { activeLayer.id }
 
-    private var committedStateToken: UUID
-    private var savedStateToken: UUID
+    /// Total bitmap memory retained by undo and redo records across all layers.
+    var retainedUndoMemoryInBytes: Int {
+        layers.reduce(0) { $0 + $1.state.pixelMoveHistory.retainedMemoryInBytes }
+    }
 
-    /// A display-ready wrapper around the current editable bitmap.
-    var nsImage: NSImage { imageWrapper }
+    /// Whether the active layer and any floating preview should be visible.
+    var activeLayerIsVisible: Bool { activeLayer.isVisible }
+
+    /// Adds a transparent layer directly above the active layer and selects it.
+    /// Returns the current active layer when a floating edit cannot be committed.
+    @discardableResult
+    func addLayer(name: String) -> EditableLayer {
+        guard commitFloatingEditForActiveLayer() else {
+            return activeLayer
+        }
+        guard let transparentBitmap = Self.makeTransparentBitmap(
+            width: bitmap.pixelsWide,
+            height: bitmap.pixelsHigh,
+            size: bitmap.size,
+            colorSpaceName: bitmap.colorSpaceName
+        ) else {
+            return activeLayer
+        }
+
+        let normalizedName = Self.normalizedLayerName(name)
+        let layer = EditableLayer(
+            name: normalizedName.isEmpty ? "Layer \(layers.count + 1)" : normalizedName,
+            bitmap: transparentBitmap
+        )
+        recordCurrentCropForNewLayer(layer)
+        let insertionIndex = activeLayerIndex + 1
+        layers.insert(layer, at: insertionIndex)
+        activeLayerIndex = insertionIndex
+        rebalanceUndoMemoryLimits()
+        prepareSelectionRestoreAfterLayerSwitch()
+        publishSelectionClear()
+        markLayerStackChanged()
+        return layer
+    }
+
+    /// Removes a layer unless it is the document's final remaining layer.
+    @discardableResult
+    func deleteLayer(id: UUID) -> Bool {
+        guard layers.count > 1,
+              let index = layers.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        let isDeletingActiveLayer = index == activeLayerIndex
+        if isDeletingActiveLayer {
+            layers[index].state.floatingPixelMove = nil
+            layers[index].state.floatingPixelPaste = nil
+        }
+        layers.remove(at: index)
+        if index < activeLayerIndex {
+            activeLayerIndex -= 1
+        } else if isDeletingActiveLayer {
+            activeLayerIndex = min(index, layers.count - 1)
+            prepareSelectionRestoreAfterLayerSwitch()
+            publishSelectionClear()
+        }
+        rebalanceUndoMemoryLimits()
+        markLayerStackChanged()
+        return true
+    }
+
+    /// Renames a layer while retaining its stable identity.
+    @discardableResult
+    func renameLayer(id: UUID, to name: String) -> Bool {
+        guard let layer = layers.first(where: { $0.id == id }) else { return false }
+        let normalizedName = Self.normalizedLayerName(name)
+        guard !normalizedName.isEmpty else { return false }
+        guard layer.name != normalizedName else { return true }
+        layer.name = normalizedName
+        markLayerStackChanged()
+        return true
+    }
+
+    /// Moves a layer to a bottom-to-top stack index.
+    @discardableResult
+    func moveLayer(id: UUID, toIndex destinationIndex: Int) -> Bool {
+        guard let sourceIndex = layers.firstIndex(where: { $0.id == id }),
+              layers.indices.contains(destinationIndex) else {
+            return false
+        }
+        guard sourceIndex != destinationIndex else { return true }
+        let activeID = activeLayerID
+        let layer = layers.remove(at: sourceIndex)
+        layers.insert(layer, at: destinationIndex)
+        activeLayerIndex = layers.firstIndex(where: { $0.id == activeID }) ?? activeLayerIndex
+        markLayerStackChanged()
+        return true
+    }
+
+    /// Changes whether a layer contributes to the rendered and exported composite.
+    @discardableResult
+    func setLayerVisibility(id: UUID, isVisible: Bool) -> Bool {
+        guard let layer = layers.first(where: { $0.id == id }) else { return false }
+        guard layer.isVisible != isVisible else { return true }
+        layer.isVisible = isVisible
+        markLayerStackChanged()
+        return true
+    }
+
+    /// Selects a layer as the target for pixel operations.
+    @discardableResult
+    func setActiveLayer(id: UUID) -> Bool {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
+        guard index != activeLayerIndex else { return true }
+        guard commitFloatingEditForActiveLayer() else { return false }
+        activeLayerIndex = index
+        rebalanceUndoMemoryLimits()
+        prepareSelectionRestoreAfterLayerSwitch()
+        publishSelectionClear()
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
+    /// Returns a transparent bitmap containing visible layers composited bottom-to-top.
+    func compositedBitmap() -> NSBitmapImageRep? {
+        compositedBitmap(excludingActiveLayerRegion: nil)
+    }
+
+    /// Returns the full layer composite with a floating move rendered at its active-layer position.
+    /// The source layers are read only; the preview is assembled into a separate bitmap.
+    func compositedBitmap(forPixelMovePreview session: PixelMoveSession) -> NSBitmapImageRep? {
+        guard session.destinationRectangle.x >= 0,
+              session.destinationRectangle.y >= 0,
+              session.destinationRectangle.maxX <= bitmap.pixelsWide,
+              session.destinationRectangle.maxY <= bitmap.pixelsHigh,
+              let preview = makeCompositeBitmap(
+                excludingActiveLayerRegion: session.sourceRectangle,
+                throughLayerIndex: nil,
+                inserting: session
+              ) else {
+            return nil
+        }
+        return preview
+    }
+
+    /// Returns the canvas background with the active moving pixels removed from their source.
+    func nsImage(forPixelMovePreview session: PixelMoveSession) -> NSImage? {
+        if let cachedMoveBackground, cachedMoveBackground.sessionID == session.id {
+            return cachedMoveBackground.image
+        }
+        guard let bitmap = makeCompositeBitmap(
+            excludingActiveLayerRegion: session.sourceRectangle,
+            throughLayerIndex: activeLayerIndex
+        ) else {
+            return nil
+        }
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        cachedMoveBackground = (session.id, image)
+        return image
+    }
+
+    /// Returns the cached transparent composite of layers above the moving layer.
+    func nsImage(abovePixelMovePreview session: PixelMoveSession) -> NSImage? {
+        if let cachedMoveForeground, cachedMoveForeground.sessionID == session.id {
+            return cachedMoveForeground.image
+        }
+        guard activeLayerIndex + 1 < layers.count,
+              let bitmap = makeTransparentCompositeBitmap(),
+              Self.clearBitmap(bitmap) else {
+            return nil
+        }
+        for layer in layers[(activeLayerIndex + 1)...] where layer.isVisible {
+            guard Self.composite(layer.bitmap, over: bitmap) else { return nil }
+        }
+        bitmap.size = self.bitmap.size
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        cachedMoveForeground = (session.id, image)
+        return image
+    }
+
+    private func compositedBitmap(excludingActiveLayerRegion excludedRegion: PixelRectangle?) -> NSBitmapImageRep? {
+        if excludedRegion == nil, let cachedCompositeBitmap {
+            return Self.makeBitmapCopy(from: cachedCompositeBitmap)
+        }
+        return makeCompositeBitmap(excludingActiveLayerRegion: excludedRegion, throughLayerIndex: nil)
+    }
+
+    private func makeCompositeBitmap(
+        excludingActiveLayerRegion excludedRegion: PixelRectangle?,
+        throughLayerIndex: Int?,
+        inserting session: PixelMoveSession? = nil
+    ) -> NSBitmapImageRep? {
+        guard let composite = makeTransparentCompositeBitmap(),
+              Self.clearBitmap(composite) else {
+            return nil
+        }
+
+        for (index, layer) in layers.enumerated() where layer.isVisible {
+            if let throughLayerIndex, index > throughLayerIndex { break }
+            let skippedRectangle = index == activeLayerIndex ? excludedRegion : nil
+            guard Self.composite(layer.bitmap, over: composite, skipping: skippedRectangle) else {
+                return nil
+            }
+            if index == activeLayerIndex, let session {
+                guard overlayPixelRegion(
+                    session.pixelRegion,
+                    at: session.destinationRectangle,
+                    over: composite
+                ) else {
+                    return nil
+                }
+            }
+        }
+
+        composite.size = bitmap.size
+        if excludedRegion == nil, throughLayerIndex == nil, session == nil {
+            cachedCompositeBitmap = composite
+        }
+        return Self.makeBitmapCopy(from: composite)
+    }
+
+    private func makeTransparentCompositeBitmap() -> NSBitmapImageRep? {
+        let compositeColorSpace: NSColorSpaceName =
+            bitmap.colorSpaceName == .calibratedRGB ? .calibratedRGB : .deviceRGB
+        return NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: bitmap.pixelsWide,
+            pixelsHigh: bitmap.pixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: compositeColorSpace,
+            bitmapFormat: [.alphaNonpremultiplied],
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+    }
+
+    private static func clearBitmap(_ bitmap: NSBitmapImageRep) -> Bool {
+        guard let data = bitmap.bitmapData else { return false }
+        let (byteCount, overflow) = bitmap.bytesPerRow.multipliedReportingOverflow(by: bitmap.pixelsHigh)
+        guard !overflow else { return false }
+        data.update(repeating: 0, count: byteCount)
+        return true
+    }
+
+    private func overlayPixelRegion(
+        _ source: NSBitmapImageRep,
+        at rectangle: PixelRectangle,
+        over destination: NSBitmapImageRep
+    ) -> Bool {
+        guard let result = makeSourceOverRegion(source, over: destination, at: rectangle) else {
+            return false
+        }
+        return Self.copyPixelRegion(
+            from: result,
+            to: destination,
+            destinationX: rectangle.x,
+            y: rectangle.y
+        )
+    }
+
+    private func markLayerStackChanged() {
+        layerStackStateToken = UUID()
+        invalidateCompositeCache()
+        revision += 1
+    }
+
+    private func prepareSelectionRestoreAfterLayerSwitch() {
+        let latestVersion = layers.map(\.state.selectionRestoreVersion).max() ?? 0
+        activeLayer.state.selectionRestoreVersion = latestVersion
+        activeLayer.state.selectionAfterHistoryAction = nil
+    }
+
+    private func invalidateCompositeCache() {
+        cachedCompositeBitmap = nil
+        cachedCompositeImage = nil
+        cachedMoveBackground = nil
+        cachedMoveForeground = nil
+    }
+
+    /// Gives a layer added after a crop a matching document-wide undo record.
+    private func recordCurrentCropForNewLayer(_ layer: EditableLayer) {
+        let retainedCrops = layers
+            .map { $0.state.pixelMoveHistory.undoableCropRecords }
+            .max(by: { $0.count < $1.count }) ?? []
+        guard !retainedCrops.isEmpty else {
+            return
+        }
+
+        let stateToken = layer.state.committedStateToken
+        for cropRecord in retainedCrops {
+            layer.state.pixelMoveHistory.recordReconstructedCrop(
+                canvasGeometry: cropRecord.canvasGeometry,
+                cropRectangle: cropRecord.cropRectangle,
+                stateToken: stateToken
+            )
+        }
+    }
+
+    /// Commits the one floating edit supported by the active layer, or fails without changing layers.
+    private func commitFloatingEditForActiveLayer() -> Bool {
+        let hasFloatingMove = floatingPixelMove != nil
+        let hasFloatingPaste = floatingPixelPaste != nil
+        guard !(hasFloatingMove && hasFloatingPaste) else { return false }
+        if hasFloatingMove {
+            return commitFloatingPixelMove()
+        }
+        if hasFloatingPaste {
+            return commitFloatingPixelPaste()
+        }
+        return true
+    }
+
+    private static func normalizedLayerName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func composite(
+        _ source: NSBitmapImageRep,
+        over destination: NSBitmapImageRep,
+        skipping excludedRectangle: PixelRectangle? = nil
+    ) -> Bool {
+        guard source.pixelsWide == destination.pixelsWide,
+              source.pixelsHigh == destination.pixelsHigh,
+              destination.samplesPerPixel == 4,
+              destination.hasAlpha else {
+            return false
+        }
+
+        if let acceleratedResult = compositeUsingVImage(
+            source,
+            over: destination,
+            skipping: excludedRectangle
+        ) {
+            return acceleratedResult
+        }
+
+        let supportsDirectSamples = source.bitsPerSample == 8
+            && !source.isPlanar
+            && (source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB)
+            && source.samplesPerPixel == (source.hasAlpha ? 4 : 3)
+            && (source.bitsPerPixel == 24 || source.bitsPerPixel == 32)
+            && (source.hasAlpha
+                ? (source.bitmapFormat.isEmpty || source.bitmapFormat == [.alphaNonpremultiplied])
+                : source.bitmapFormat.isEmpty)
+        if supportsDirectSamples,
+           compositeDirectRGBSamples(source, over: destination, skipping: excludedRectangle) {
+            return true
+        }
+        guard !supportsDirectSamples else {
+            return false
+        }
+        guard source.bitsPerSample == 8,
+              !source.isPlanar,
+              (source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB),
+              source.samplesPerPixel == (source.hasAlpha ? 4 : 3) else {
+            return compositeUsingColorConversion(source, over: destination, skipping: excludedRectangle)
+        }
+
+        let sourceSamplesPerPixel = source.samplesPerPixel
+        var sourceSamples = [Int](repeating: 0, count: sourceSamplesPerPixel)
+        var destinationSamples = [Int](repeating: 0, count: destination.samplesPerPixel)
+        return sourceSamples.withUnsafeMutableBufferPointer { sourceBuffer in
+            destinationSamples.withUnsafeMutableBufferPointer { destinationBuffer in
+                guard let sourcePixel = sourceBuffer.baseAddress,
+                      let destinationPixel = destinationBuffer.baseAddress else {
+                    return false
+                }
+
+                let sourceMaximum = Double(UInt8.max)
+                let sourceAlphaIndex = source.hasAlpha
+                    ? (source.bitmapFormat.contains(.alphaFirst) ? 0 : sourceSamplesPerPixel - 1)
+                    : -1
+                let sourceColorStart = sourceAlphaIndex == 0 ? 1 : 0
+                let sourcePremultiplied = source.hasAlpha
+                    && !source.bitmapFormat.contains(.alphaNonpremultiplied)
+
+                for y in 0..<source.pixelsHigh {
+                    for x in 0..<source.pixelsWide {
+                        if let excludedRectangle,
+                           x >= excludedRectangle.x, x < excludedRectangle.maxX,
+                           y >= excludedRectangle.y, y < excludedRectangle.maxY {
+                            continue
+                        }
+                        source.getPixel(sourcePixel, atX: x, y: y)
+                        destination.getPixel(destinationPixel, atX: x, y: y)
+
+                        let sourceAlpha = sourceAlphaIndex >= 0
+                            ? Double(sourcePixel[sourceAlphaIndex]) / sourceMaximum
+                            : 1
+                        guard sourceAlpha > 0 else { continue }
+
+                        let destinationAlpha = Double(destinationPixel[3]) / sourceMaximum
+                        let outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha)
+                        guard outputAlpha > 0 else { continue }
+                        for channel in 0..<3 {
+                            var sourceComponent = Double(sourcePixel[sourceColorStart + channel]) / sourceMaximum
+                            if sourcePremultiplied, sourceAlpha > 0 {
+                                sourceComponent = min(sourceComponent / sourceAlpha, 1)
+                            }
+                            let destinationComponent = Double(destinationPixel[channel]) / sourceMaximum
+                            let outputComponent = (
+                                sourceComponent * sourceAlpha
+                                    + destinationComponent * destinationAlpha * (1 - sourceAlpha)
+                            ) / outputAlpha
+                            destinationPixel[channel] = Int((outputComponent * sourceMaximum).rounded())
+                        }
+                        destinationPixel[3] = Int((outputAlpha * sourceMaximum).rounded())
+                        destination.setPixel(destinationPixel, atX: x, y: y)
+                    }
+                }
+                return true
+            }
+        }
+    }
+
+    /// Uses vImage for common 8-bit RGB layouts, keeping an RGBA bitmap at the editor boundary.
+    private static func compositeUsingVImage(
+        _ source: NSBitmapImageRep,
+        over destination: NSBitmapImageRep,
+        skipping excludedRectangle: PixelRectangle?
+    ) -> Bool? {
+        guard source.bitsPerSample == 8,
+              !source.isPlanar,
+              (source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB),
+              source.samplesPerPixel == (source.hasAlpha ? 4 : 3),
+              source.bitsPerPixel == 24 || source.bitsPerPixel == 32,
+              (source.hasAlpha
+                  ? (!source.bitmapFormat.contains(.alphaFirst)
+                      && (source.bitmapFormat.isEmpty || source.bitmapFormat == [.alphaNonpremultiplied]))
+                  : source.bitmapFormat.isEmpty),
+              destination.bitsPerSample == 8,
+              destination.samplesPerPixel == 4,
+              destination.bitsPerPixel == 32,
+              !destination.isPlanar,
+              destination.bitmapFormat == [.alphaNonpremultiplied],
+              let sourceData = source.bitmapData,
+              let destinationData = destination.bitmapData else {
+            return nil
+        }
+
+        let width = source.pixelsWide
+        let height = source.pixelsHigh
+        guard width > 0, height > 0,
+              width <= Int.max / 4,
+              height <= Int.max / (width * 4) else {
+            return false
+        }
+        let scratchRowBytes = width * 4
+        let tileHeight = min(64, height)
+        let tileByteCount = scratchRowBytes * tileHeight
+        var sourceARGB = [UInt8](repeating: 0, count: tileByteCount)
+        var destinationARGB = [UInt8](repeating: 0, count: tileByteCount)
+        let vImageFlags = vImage_Flags(kvImageDoNotTile)
+        let rgbaToARGB: [UInt8] = [3, 0, 1, 2]
+        let destinationToARGB: [UInt8] = [3, 0, 1, 2]
+        let argbToDestination: [UInt8] = [1, 2, 3, 0]
+
+        let result = sourceARGB.withUnsafeMutableBytes { sourceScratchRawBuffer -> Bool in
+            destinationARGB.withUnsafeMutableBytes { destinationScratchRawBuffer -> Bool in
+                guard let sourceScratchData = sourceScratchRawBuffer.baseAddress,
+                      let destinationScratchData = destinationScratchRawBuffer.baseAddress else {
+                    return false
+                }
+
+                let sourceScratchBytes = sourceScratchData.assumingMemoryBound(to: UInt8.self)
+                let sourceStride = source.bitsPerPixel / 8
+
+                for startY in stride(from: 0, to: height, by: tileHeight) {
+                    let rows = min(tileHeight, height - startY)
+                    var tileSourceBuffer = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(sourceData.advanced(by: startY * source.bytesPerRow)),
+                        height: vImagePixelCount(rows),
+                        width: vImagePixelCount(width),
+                        rowBytes: source.bytesPerRow
+                    )
+                    var tileDestinationBuffer = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(destinationData.advanced(by: startY * destination.bytesPerRow)),
+                        height: vImagePixelCount(rows),
+                        width: vImagePixelCount(width),
+                        rowBytes: destination.bytesPerRow
+                    )
+                    var tileSourceScratch = vImage_Buffer(
+                        data: sourceScratchData,
+                        height: vImagePixelCount(rows),
+                        width: vImagePixelCount(width),
+                        rowBytes: scratchRowBytes
+                    )
+                    var tileDestinationScratch = vImage_Buffer(
+                        data: destinationScratchData,
+                        height: vImagePixelCount(rows),
+                        width: vImagePixelCount(width),
+                        rowBytes: scratchRowBytes
+                    )
+
+                    if source.samplesPerPixel == 4 {
+                        let converted = rgbaToARGB.withUnsafeBufferPointer { map -> Bool in
+                            guard let mapAddress = map.baseAddress else { return false }
+                            return vImagePermuteChannels_ARGB8888(
+                                &tileSourceBuffer,
+                                &tileSourceScratch,
+                                mapAddress,
+                                vImageFlags
+                            ) == kvImageNoError
+                        }
+                        guard converted else { return false }
+                        if source.bitmapFormat.isEmpty,
+                           vImageUnpremultiplyData_ARGB8888(
+                            &tileSourceScratch,
+                            &tileSourceScratch,
+                            vImageFlags
+                           ) != kvImageNoError {
+                            return false
+                        }
+                    } else if source.bitsPerPixel == 24 {
+                        guard vImageConvert_RGB888toARGB8888(
+                            &tileSourceBuffer,
+                            nil,
+                            Pixel_8.max,
+                            &tileSourceScratch,
+                            false,
+                            vImageFlags
+                        ) == kvImageNoError else {
+                            return false
+                        }
+                    } else {
+                        // Three-sample 32-bit input has a padding byte; expand this tile explicitly.
+                        for row in 0..<rows {
+                            let input = sourceData.advanced(by: (startY + row) * source.bytesPerRow)
+                            let output = sourceScratchBytes.advanced(by: row * scratchRowBytes)
+                            for x in 0..<width {
+                                let sourceIndex = x * sourceStride
+                                let destinationIndex = x * 4
+                                output[destinationIndex] = 255
+                                output[destinationIndex + 1] = input[sourceIndex]
+                                output[destinationIndex + 2] = input[sourceIndex + 1]
+                                output[destinationIndex + 3] = input[sourceIndex + 2]
+                            }
+                        }
+                    }
+
+                    if let excludedRectangle {
+                        for row in 0..<rows {
+                            let imageY = startY + row
+                            guard imageY >= excludedRectangle.y, imageY < excludedRectangle.maxY else { continue }
+                            let output = sourceScratchBytes.advanced(by: row * scratchRowBytes)
+                            for x in max(0, excludedRectangle.x)..<min(width, excludedRectangle.maxX) {
+                                output[x * 4] = 0
+                            }
+                        }
+                    }
+
+                    let destinationConverted = destinationToARGB.withUnsafeBufferPointer { map -> Bool in
+                        guard let mapAddress = map.baseAddress else { return false }
+                        return vImagePermuteChannels_ARGB8888(
+                            &tileDestinationBuffer,
+                            &tileDestinationScratch,
+                            mapAddress,
+                            vImageFlags
+                        ) == kvImageNoError
+                    }
+                    guard destinationConverted,
+                          vImageAlphaBlend_ARGB8888(
+                            &tileSourceScratch,
+                            &tileDestinationScratch,
+                            &tileDestinationScratch,
+                            vImageFlags
+                          ) == kvImageNoError else {
+                        return false
+                    }
+                    let outputConverted = argbToDestination.withUnsafeBufferPointer { map -> Bool in
+                        guard let mapAddress = map.baseAddress else { return false }
+                        return vImagePermuteChannels_ARGB8888(
+                            &tileDestinationScratch,
+                            &tileDestinationBuffer,
+                            mapAddress,
+                            vImageFlags
+                        ) == kvImageNoError
+                    }
+                    guard outputConverted else { return false }
+                }
+                return true
+            }
+        }
+        return result
+    }
+
+    /// Composites common packed RGB pixels using disjoint row ranges to avoid per-pixel AppKit calls.
+    private static func compositeDirectRGBSamples(
+        _ source: NSBitmapImageRep,
+        over destination: NSBitmapImageRep,
+        skipping excludedRectangle: PixelRectangle?
+    ) -> Bool {
+        guard let sourceData = source.bitmapData,
+              let destinationData = destination.bitmapData,
+              source.pixelsWide > 0,
+              source.pixelsHigh > 0,
+              source.bitsPerPixel / 8 >= source.samplesPerPixel,
+              destination.bitsPerPixel == 32 else {
+            return false
+        }
+
+        let sourcePixelStride = source.bitsPerPixel / 8
+        let sourceAlphaIndex = source.hasAlpha ? 3 : -1
+        let sourcePremultiplied = source.hasAlpha
+            && !source.bitmapFormat.contains(.alphaNonpremultiplied)
+        let workerCount = min(ProcessInfo.processInfo.activeProcessorCount, source.pixelsHigh)
+        let rowsPerWorker = (source.pixelsHigh + workerCount - 1) / workerCount
+
+        DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+            let startY = worker * rowsPerWorker
+            let endY = min(startY + rowsPerWorker, source.pixelsHigh)
+            guard startY < endY else { return }
+
+            for y in startY..<endY {
+                let sourceRow = sourceData.advanced(by: y * source.bytesPerRow)
+                let destinationRow = destinationData.advanced(by: y * destination.bytesPerRow)
+                for x in 0..<source.pixelsWide {
+                    if let excludedRectangle,
+                       x >= excludedRectangle.x, x < excludedRectangle.maxX,
+                       y >= excludedRectangle.y, y < excludedRectangle.maxY {
+                        continue
+                    }
+
+                    let sourceIndex = x * sourcePixelStride
+                    let destinationIndex = x * 4
+                    let sourceAlpha = sourceAlphaIndex >= 0
+                        ? Int(sourceRow[sourceIndex + sourceAlphaIndex])
+                        : 255
+                    guard sourceAlpha > 0 else { continue }
+
+                    if sourceAlpha == 255 {
+                        destinationRow[destinationIndex] = sourceRow[sourceIndex]
+                        destinationRow[destinationIndex + 1] = sourceRow[sourceIndex + 1]
+                        destinationRow[destinationIndex + 2] = sourceRow[sourceIndex + 2]
+                        destinationRow[destinationIndex + 3] = 255
+                        continue
+                    }
+
+                    let destinationAlpha = Int(destinationRow[destinationIndex + 3])
+                    let outputAlphaNumerator = sourceAlpha * 255 + destinationAlpha * (255 - sourceAlpha)
+                    guard outputAlphaNumerator > 0 else { continue }
+
+                    for channel in 0..<3 {
+                        let sourceComponent = Int(sourceRow[sourceIndex + channel])
+                        let destinationComponent = Int(destinationRow[destinationIndex + channel])
+                        let sourceContribution = sourcePremultiplied
+                            ? sourceComponent * 65_025
+                            : sourceComponent * sourceAlpha * 255
+                        let destinationContribution = destinationComponent * destinationAlpha * (255 - sourceAlpha)
+                        let outputComponent = (sourceContribution + destinationContribution + outputAlphaNumerator / 2)
+                            / outputAlphaNumerator
+                        destinationRow[destinationIndex + channel] = UInt8(min(max(outputComponent, 0), 255))
+                    }
+                    destinationRow[destinationIndex + 3] = UInt8((outputAlphaNumerator + 127) / 255)
+                }
+            }
+        }
+        return true
+    }
+
+    private static func compositeUsingColorConversion(
+        _ source: NSBitmapImageRep,
+        over destination: NSBitmapImageRep,
+        skipping excludedRectangle: PixelRectangle?
+    ) -> Bool {
+        for y in 0..<source.pixelsHigh {
+            for x in 0..<source.pixelsWide {
+                if let excludedRectangle,
+                   x >= excludedRectangle.x, x < excludedRectangle.maxX,
+                   y >= excludedRectangle.y, y < excludedRectangle.maxY {
+                    continue
+                }
+                guard let sourceColor = source.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+                    return false
+                }
+                let sourceAlpha = sourceColor.alphaComponent
+                guard sourceAlpha > 0 else { continue }
+                guard let destinationColor = destination.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+                    return false
+                }
+
+                let destinationAlpha = destinationColor.alphaComponent
+                let outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha)
+                guard outputAlpha > 0 else { continue }
+                let destinationWeight = destinationAlpha * (1 - sourceAlpha)
+                destination.setColor(
+                    NSColor(
+                        deviceRed: (sourceColor.redComponent * sourceAlpha + destinationColor.redComponent * destinationWeight) / outputAlpha,
+                        green: (sourceColor.greenComponent * sourceAlpha + destinationColor.greenComponent * destinationWeight) / outputAlpha,
+                        blue: (sourceColor.blueComponent * sourceAlpha + destinationColor.blueComponent * destinationWeight) / outputAlpha,
+                        alpha: outputAlpha
+                    ),
+                    atX: x,
+                    y: y
+                )
+            }
+        }
+        return true
+    }
+
+    private static func makeTransparentBitmap(
+        width: Int,
+        height: Int,
+        size: NSSize,
+        colorSpaceName: NSColorSpaceName
+    ) -> NSBitmapImageRep? {
+        guard width > 0, height > 0,
+              let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: width,
+                pixelsHigh: height,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: colorSpaceName == .calibratedRGB ? .calibratedRGB : .deviceRGB,
+                bitmapFormat: [.alphaNonpremultiplied],
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+              ), let data = bitmap.bitmapData else {
+            return nil
+        }
+        data.update(repeating: 0, count: bitmap.bytesPerRow * height)
+        bitmap.size = size
+        return bitmap
+    }
 
     /// Whether this bitmap format can be moved by the pixel tool.
     var supportsPixelMovement: Bool {
@@ -182,19 +1005,55 @@ final class EditableImage {
 
     /// Whether the currently visible pixels differ from the last successfully saved state.
     var hasUnsavedChanges: Bool {
-        visibleStateToken != savedStateToken
+        layerStackStateToken != savedLayerStackStateToken
+            || layers.contains { $0.state.visibleStateToken != $0.state.savedStateToken }
     }
 
     /// Whether the current state supports undo, including canceling a floating preview.
     var canUndoPixelMove: Bool {
         _ = revision
-        return floatingPixelMove != nil || floatingPixelPaste != nil || pixelMoveHistory.canUndo
+        if floatingPixelMove != nil || floatingPixelPaste != nil {
+            return true
+        }
+        guard let nextUndo = pixelMoveHistory.nextUndo else {
+            return false
+        }
+        if case let .crop(crop) = nextUndo {
+            return canUndoDocumentCrop(crop)
+        }
+        return true
     }
 
     /// Whether a committed pixel move can be redone in the current state.
     var canRedoPixelMove: Bool {
         _ = revision
-        return floatingPixelMove == nil && floatingPixelPaste == nil && pixelMoveHistory.canRedo
+        guard floatingPixelMove == nil,
+              floatingPixelPaste == nil,
+              let nextRedo = pixelMoveHistory.nextRedo else {
+            return false
+        }
+        if case let .crop(crop) = nextRedo {
+            return canRedoDocumentCrop(crop)
+        }
+        return true
+    }
+
+    private func canUndoDocumentCrop(_ crop: PixelCropUndoRecord) -> Bool {
+        layers.allSatisfy { layer in
+            guard case let .crop(layerCrop)? = layer.state.pixelMoveHistory.nextUndo else {
+                return false
+            }
+            return layerCrop.cropRectangle == crop.cropRectangle
+        }
+    }
+
+    private func canRedoDocumentCrop(_ crop: PixelCropUndoRecord) -> Bool {
+        layers.allSatisfy { layer in
+            guard case let .crop(layerCrop)? = layer.state.pixelMoveHistory.nextRedo else {
+                return false
+            }
+            return layerCrop.cropRectangle == crop.cropRectangle
+        }
     }
 
     /// Moves a selected pixel region, clears its source, and keeps the full
@@ -428,6 +1287,9 @@ final class EditableImage {
         guard let entry = pixelMoveHistory.nextUndo else {
             return false
         }
+        if case let .crop(crop) = entry {
+            return undoDocumentCrop(using: crop)
+        }
 
         switch entry {
         case let .move(move):
@@ -438,13 +1300,8 @@ final class EditableImage {
             }
             committedStateToken = move.beforeStateToken
             publishSelectionRestore(for: move.sourceRectangle)
-        case let .crop(crop):
-            guard let restoredBitmap = Self.makeBitmapCopy(from: crop.previousBitmap) else {
-                return false
-            }
-            bitmap = restoredBitmap
-            committedStateToken = crop.beforeStateToken
-            publishSelectionRestore(for: crop.cropRectangle)
+        case .crop:
+            return false
         case let .cut(cut):
             guard copyPixelRegion(from: cut.pixels, toX: cut.rectangle.x, y: cut.rectangle.y) else { return false }
             committedStateToken = cut.beforeStateToken
@@ -467,6 +1324,9 @@ final class EditableImage {
         guard floatingPixelMove == nil, floatingPixelPaste == nil, let entry = pixelMoveHistory.nextRedo else {
             return false
         }
+        if case let .crop(crop) = entry {
+            return redoDocumentCrop(using: crop)
+        }
 
         switch entry {
         case let .move(move):
@@ -476,13 +1336,8 @@ final class EditableImage {
             }
             committedStateToken = move.afterStateToken
             publishSelectionRestore(for: move.destinationRectangle)
-        case let .crop(crop):
-            guard let croppedBitmap = makePixelRegion(from: crop.previousBitmap, rectangle: crop.cropRectangle) else {
-                return false
-            }
-            bitmap = croppedBitmap
-            committedStateToken = crop.afterStateToken
-            publishSelectionClear()
+        case .crop:
+            return false
         case let .cut(cut):
             guard clearPixelRegion(cut.rectangle) else { return false }
             committedStateToken = cut.afterStateToken
@@ -499,6 +1354,95 @@ final class EditableImage {
         return true
     }
 
+    private func undoDocumentCrop(using primaryRecord: PixelCropUndoRecord) -> Bool {
+        let originalCanvasGeometry = layers.compactMap({ layer -> PixelCropCanvasGeometry? in
+            guard case let .crop(record)? = layer.state.pixelMoveHistory.nextUndo,
+                  record.cropRectangle == primaryRecord.cropRectangle,
+                  !record.reconstructFromCurrentBitmap else {
+                return nil
+            }
+            return record.canvasGeometry
+        }).first
+            ?? primaryRecord.canvasGeometry
+
+        var restorations: [(EditableLayer, PixelCropUndoRecord, NSBitmapImageRep)] = []
+        for layer in layers {
+            guard case let .crop(record)? = layer.state.pixelMoveHistory.nextUndo,
+                  record.cropRectangle == primaryRecord.cropRectangle else {
+                return false
+            }
+
+            let bitmap: NSBitmapImageRep?
+            if record.reconstructFromCurrentBitmap {
+                bitmap = Self.makeTransparentBitmap(
+                    width: originalCanvasGeometry.pixelWidth,
+                    height: originalCanvasGeometry.pixelHeight,
+                    size: originalCanvasGeometry.size,
+                    colorSpaceName: layer.state.bitmap.colorSpaceName
+                ).flatMap { expandedBitmap in
+                    guard Self.copyPixelRegion(
+                        from: layer.state.bitmap,
+                        to: expandedBitmap,
+                        destinationX: record.cropRectangle.x,
+                        y: record.cropRectangle.y
+                    ) else {
+                        return nil
+                    }
+                    return expandedBitmap
+                }
+            } else {
+                if let previousBitmap = record.previousBitmap {
+                    bitmap = Self.makeBitmapCopy(from: previousBitmap)
+                } else {
+                    bitmap = nil
+                }
+            }
+            guard let bitmap else { return false }
+            restorations.append((layer, record, bitmap))
+        }
+
+        for (layer, record, bitmap) in restorations {
+            layer.state.bitmap = bitmap
+            layer.state.committedStateToken = record.beforeStateToken
+            layer.state.pixelMoveHistory.didUndo()
+            refreshImageWrapper(for: layer)
+        }
+        publishSelectionRestore(for: primaryRecord.cropRectangle)
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
+    private func redoDocumentCrop(using primaryRecord: PixelCropUndoRecord) -> Bool {
+        var crops: [(EditableLayer, PixelCropUndoRecord, NSBitmapImageRep)] = []
+        for layer in layers {
+            guard case let .crop(record)? = layer.state.pixelMoveHistory.nextRedo,
+                  record.cropRectangle == primaryRecord.cropRectangle else {
+                return false
+            }
+            guard let bitmapForRedo = record.reconstructFromCurrentBitmap
+                ? layer.state.bitmap
+                : record.previousBitmap else {
+                return false
+            }
+            guard let croppedBitmap = makePixelRegion(from: bitmapForRedo, rectangle: record.cropRectangle) else {
+                return false
+            }
+            crops.append((layer, record, croppedBitmap))
+        }
+
+        for (layer, record, croppedBitmap) in crops {
+            layer.state.bitmap = croppedBitmap
+            layer.state.committedStateToken = record.afterStateToken
+            layer.state.pixelMoveHistory.didRedo()
+            refreshImageWrapper(for: layer)
+        }
+        publishSelectionClear()
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
     /// Whether a selection can be cropped without discarding pixels outside the image.
     func canCrop(to selection: Selection?) -> Bool {
         guard let selection else { return false }
@@ -511,29 +1455,43 @@ final class EditableImage {
         guard let rectangle = cropPixelRectangle(for: selection) else {
             return false
         }
-        guard commitFloatingPixelMove(),
-              let croppedBitmap = makePixelRegion(from: bitmap, rectangle: rectangle) else {
+        guard commitFloatingPixelMove(), commitFloatingPixelPaste() else {
             return false
         }
 
-        let beforeStateToken = committedStateToken
-        let afterStateToken = UUID()
-        pixelMoveHistory.recordCrop(
-            previousBitmap: bitmap,
-            cropRectangle: rectangle,
-            beforeStateToken: beforeStateToken,
-            afterStateToken: afterStateToken
-        )
-        bitmap = croppedBitmap
-        committedStateToken = afterStateToken
+        var croppedLayers: [(EditableLayer, NSBitmapImageRep)] = []
+        for layer in layers {
+            guard let croppedBitmap = makePixelRegion(from: layer.bitmap, rectangle: rectangle) else {
+                return false
+            }
+            croppedLayers.append((layer, croppedBitmap))
+        }
+
+        for (layer, croppedBitmap) in croppedLayers {
+            let state = layer.state
+            let beforeStateToken = state.committedStateToken
+            let afterStateToken = UUID()
+            state.pixelMoveHistory.recordCrop(
+                previousBitmap: state.bitmap,
+                cropRectangle: rectangle,
+                beforeStateToken: beforeStateToken,
+                afterStateToken: afterStateToken
+            )
+            state.bitmap = croppedBitmap
+            state.committedStateToken = afterStateToken
+            refreshImageWrapper(for: layer)
+        }
         publishSelectionClear()
-        refreshImageWrapper()
+        invalidateCompositeCache()
         revision += 1
         return true
     }
 
     /// Creates an independent bitmap copy from an image document.
-    init?(document: ImageDocument) {
+    init?(
+        document: ImageDocument,
+        undoMemoryLimitInBytes: Int = PixelMoveUndoHistory.defaultMemoryLimitInBytes
+    ) {
         guard let sourceBitmap = document.bitmapRepresentation,
               let editableBitmap = NSBitmapImageRep(
                 bitmapDataPlanes: nil,
@@ -553,29 +1511,53 @@ final class EditableImage {
         }
 
         editableBitmap.size = sourceBitmap.size
-        self.bitmap = editableBitmap
-        let image = NSImage(size: editableBitmap.size)
-        image.addRepresentation(editableBitmap)
-        self.imageWrapper = image
+        let layerName = document.sourceURL.deletingPathExtension().lastPathComponent
+        self.undoMemoryLimitInBytes = max(0, undoMemoryLimitInBytes)
+        layers = [EditableLayer(
+            name: layerName,
+            bitmap: editableBitmap,
+            undoMemoryLimitInBytes: self.undoMemoryLimitInBytes
+        )]
+        activeLayerIndex = 0
         let initialState = UUID()
-        self.committedStateToken = initialState
-        self.savedStateToken = initialState
+        layerStackStateToken = initialState
+        savedLayerStackStateToken = initialState
+    }
+
+    /// Shares the document budget evenly across layers and trims oldest records when
+    /// adding or removing a layer changes each layer's assigned capacity.
+    private func rebalanceUndoMemoryLimits() {
+        guard !layers.isEmpty else { return }
+        let layerCount = layers.count
+        let baseShare = undoMemoryLimitInBytes / layerCount
+        let remainder = undoMemoryLimitInBytes % layerCount
+        for (index, layer) in layers.enumerated() {
+            let limit = baseShare + (index < remainder ? 1 : 0)
+            layer.state.pixelMoveHistory.setMemoryLimit(limit)
+        }
     }
 
     /// Marks the exact currently visible image state as saved.
     func markSaved() {
-        if let session = floatingPixelMove,
-           session.offset != PixelOffset(x: 0, y: 0) {
-            savedStateToken = session.markCurrentPositionSaved()
-        } else {
-            savedStateToken = committedStateToken
+        for layer in layers {
+            let state = layer.state
+            if let session = state.floatingPixelMove,
+               session.offset != PixelOffset(x: 0, y: 0) {
+                state.savedStateToken = session.markCurrentPositionSaved()
+            } else {
+                state.savedStateToken = state.committedStateToken
+            }
         }
+        savedLayerStackStateToken = layerStackStateToken
         revision += 1
     }
 
     /// Creates an independent bitmap snapshot for export without changing the editing state.
     func bitmapCopyForExport() -> NSBitmapImageRep? {
-        Self.makeBitmapCopy(from: bitmap)
+        guard activeLayer.isVisible, let floatingPixelMove else {
+            return compositedBitmap()
+        }
+        return compositedBitmap(forPixelMovePreview: floatingPixelMove)
     }
 
     private static func makeBitmapCopy(from sourceBitmap: NSBitmapImageRep) -> NSBitmapImageRep? {
@@ -1065,7 +2047,7 @@ final class EditableImage {
 
     /// Applies the current floating paste to an export bitmap without changing editor state.
     func applyFloatingPixelPaste(to exportBitmap: NSBitmapImageRep) -> Bool {
-        guard let session = floatingPixelPaste else { return true }
+        guard activeLayer.isVisible, let session = floatingPixelPaste else { return true }
         guard let result = makeSourceOverRegion(session.pixelRegion, over: exportBitmap, at: session.destinationRectangle) else {
             return false
         }
@@ -1211,9 +2193,14 @@ final class EditableImage {
     }
 
     private func refreshImageWrapper() {
-        let image = NSImage(size: bitmap.size)
-        image.addRepresentation(bitmap)
-        imageWrapper = image
+        refreshImageWrapper(for: activeLayer)
+        invalidateCompositeCache()
+    }
+
+    private func refreshImageWrapper(for layer: EditableLayer) {
+        let image = NSImage(size: layer.bitmap.size)
+        image.addRepresentation(layer.bitmap)
+        layer.state.imageWrapper = image
     }
 
     private var visibleStateToken: UUID {

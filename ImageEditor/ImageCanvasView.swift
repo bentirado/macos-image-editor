@@ -179,7 +179,22 @@ final class ImageCanvasView: NSView {
         NSColor.controlBackgroundColor.setFill()
         dirtyRect.fill()
         
-        if let imageToDraw = editableImage?.nsImage ?? image,
+        let activeLayerIsVisible = editableImage?.activeLayerIsVisible ?? true
+        let pixelMovePreview = activeLayerIsVisible
+            ? self.pixelMovePreview.flatMap { session in
+                session.offset == PixelOffset(x: 0, y: 0) ? nil : session
+            }
+            : nil
+        let imageToDraw: NSImage?
+        if let pixelMovePreview {
+            imageToDraw = editableImage?.nsImage(forPixelMovePreview: pixelMovePreview)
+                ?? editableImage?.nsImage
+                ?? image
+        } else {
+            imageToDraw = editableImage?.nsImage ?? image
+        }
+
+        if let imageToDraw,
            let geometry = displayGeometry {
             
             let imageRect = NSRect(
@@ -199,8 +214,21 @@ final class ImageCanvasView: NSView {
 
         if let pixelMovePreview, let geometry = displayGeometry {
             drawPixelMovePreview(pixelMovePreview, using: geometry)
+            if let upperLayersImage = editableImage?.nsImage(abovePixelMovePreview: pixelMovePreview) {
+                upperLayersImage.draw(
+                    in: NSRect(
+                        x: geometry.x,
+                        y: geometry.y,
+                        width: geometry.width,
+                        height: geometry.height
+                    ),
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1
+                )
+            }
         }
-        if let pixelPastePreview, let geometry = displayGeometry {
+        if activeLayerIsVisible, let pixelPastePreview, let geometry = displayGeometry {
             pixelPastePreview.image.draw(
                 in: canvasRect(for: pixelPastePreview.destinationRectangle, using: geometry),
                 from: .zero,
@@ -518,12 +546,10 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        NSColor.controlBackgroundColor.setFill()
-        canvasRect(for: session.sourceRectangle, using: geometry).fill()
         session.image.draw(
             in: canvasRect(for: session.destinationRectangle, using: geometry),
             from: .zero,
-            operation: .copy,
+            operation: .sourceOver,
             fraction: 1
         )
     }

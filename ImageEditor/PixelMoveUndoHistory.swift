@@ -26,26 +26,53 @@ final class PixelMoveUndoRecord {
     }
 }
 
+/// Stores the prior bitmap or reconstruction metadata needed to undo or redo one crop.
+struct PixelCropCanvasGeometry {
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let size: NSSize
+    let colorSpaceName: NSColorSpaceName
+
+    init(bitmap: NSBitmapImageRep) {
+        pixelWidth = bitmap.pixelsWide
+        pixelHeight = bitmap.pixelsHigh
+        size = bitmap.size
+        colorSpaceName = bitmap.colorSpaceName
+    }
+}
+
 /// Stores the prior bitmap and bounds needed to undo or redo one crop.
 final class PixelCropUndoRecord {
-    let previousBitmap: NSBitmapImageRep
+    let previousBitmap: NSBitmapImageRep?
+    let canvasGeometry: PixelCropCanvasGeometry
     let cropRectangle: PixelRectangle
+    let reconstructFromCurrentBitmap: Bool
     let memoryCostInBytes: Int
     let beforeStateToken: UUID
     let afterStateToken: UUID
 
     init(
-        previousBitmap: NSBitmapImageRep,
+        previousBitmap: NSBitmapImageRep?,
+        canvasGeometry: PixelCropCanvasGeometry,
         cropRectangle: PixelRectangle,
         beforeStateToken: UUID,
-        afterStateToken: UUID
+        afterStateToken: UUID,
+        reconstructFromCurrentBitmap: Bool = false
     ) {
         self.previousBitmap = previousBitmap
+        self.canvasGeometry = canvasGeometry
         self.cropRectangle = cropRectangle
-        let (memoryCost, overflow) = previousBitmap.bytesPerPlane.multipliedReportingOverflow(
-            by: previousBitmap.numberOfPlanes
-        )
-        memoryCostInBytes = overflow || memoryCost <= 0 ? Int.max : memoryCost
+        self.reconstructFromCurrentBitmap = reconstructFromCurrentBitmap
+        if reconstructFromCurrentBitmap {
+            memoryCostInBytes = 0
+        } else if let previousBitmap {
+            let (memoryCost, overflow) = previousBitmap.bytesPerPlane.multipliedReportingOverflow(
+                by: previousBitmap.numberOfPlanes
+            )
+            memoryCostInBytes = overflow || memoryCost <= 0 ? Int.max : memoryCost
+        } else {
+            memoryCostInBytes = Int.max
+        }
         self.beforeStateToken = beforeStateToken
         self.afterStateToken = afterStateToken
     }
@@ -118,7 +145,7 @@ enum PixelEditUndoRecord {
 final class PixelMoveUndoHistory {
     static let defaultMemoryLimitInBytes = 64 * 1024 * 1024
 
-    let memoryLimitInBytes: Int
+    private(set) var memoryLimitInBytes: Int
     private var undoEntries: [PixelEditUndoRecord] = []
     private var redoEntries: [PixelEditUndoRecord] = []
 
@@ -132,6 +159,19 @@ final class PixelMoveUndoHistory {
 
     init(memoryLimitInBytes: Int = defaultMemoryLimitInBytes) {
         self.memoryLimitInBytes = max(0, memoryLimitInBytes)
+    }
+
+    /// Shrinks retained history to a newly assigned share of the document budget.
+    func setMemoryLimit(_ memoryLimitInBytes: Int) {
+        self.memoryLimitInBytes = max(0, memoryLimitInBytes)
+        while retainedMemoryInBytes > self.memoryLimitInBytes,
+              !undoEntries.isEmpty {
+            undoEntries.removeFirst()
+        }
+        while retainedMemoryInBytes > self.memoryLimitInBytes,
+              !redoEntries.isEmpty {
+            redoEntries.removeFirst()
+        }
     }
 
     /// Records a move, evicting oldest undo entries to stay within the budget.
@@ -162,9 +202,27 @@ final class PixelMoveUndoHistory {
     ) {
         let entry = PixelCropUndoRecord(
             previousBitmap: previousBitmap,
+            canvasGeometry: PixelCropCanvasGeometry(bitmap: previousBitmap),
             cropRectangle: cropRectangle,
             beforeStateToken: beforeStateToken,
             afterStateToken: afterStateToken
+        )
+        record(.crop(entry))
+    }
+
+    /// Records a shared crop for a newly added layer without retaining its bitmap.
+    func recordReconstructedCrop(
+        canvasGeometry: PixelCropCanvasGeometry,
+        cropRectangle: PixelRectangle,
+        stateToken: UUID
+    ) {
+        let entry = PixelCropUndoRecord(
+            previousBitmap: nil,
+            canvasGeometry: canvasGeometry,
+            cropRectangle: cropRectangle,
+            beforeStateToken: stateToken,
+            afterStateToken: stateToken,
+            reconstructFromCurrentBitmap: true
         )
         record(.crop(entry))
     }
@@ -234,6 +292,14 @@ final class PixelMoveUndoHistory {
 
     /// Returns the latest undo record without changing stack state.
     var nextUndo: PixelEditUndoRecord? { undoEntries.last }
+
+    /// Returns retained undoable crop records in chronological order.
+    var undoableCropRecords: [PixelCropUndoRecord] {
+        undoEntries.compactMap { entry in
+            guard case let .crop(record) = entry else { return nil }
+            return record
+        }
+    }
 
     /// Returns the latest redo record without changing stack state.
     var nextRedo: PixelEditUndoRecord? { redoEntries.last }
