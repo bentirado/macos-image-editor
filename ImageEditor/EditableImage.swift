@@ -100,6 +100,7 @@ final class PixelMoveSession {
 
 /// Holds copied pixels above the image until a paste is committed or canceled.
 final class PixelPasteSession {
+    let id = UUID()
     let pixelRegion: NSBitmapImageRep
     let image: NSImage
     let initialRectangle: PixelRectangle
@@ -404,6 +405,23 @@ final class EditableImage {
         return preview
     }
 
+    /// Returns the full layer composite with a floating paste rendered at its active-layer position.
+    /// The source layers are read only; the preview is assembled into a separate bitmap.
+    func compositedBitmap(forPixelPastePreview session: PixelPasteSession) -> NSBitmapImageRep? {
+        guard session.destinationRectangle.x >= 0,
+              session.destinationRectangle.y >= 0,
+              session.destinationRectangle.maxX <= bitmap.pixelsWide,
+              session.destinationRectangle.maxY <= bitmap.pixelsHigh,
+              let preview = makeCompositeBitmap(
+                excludingActiveLayerRegion: nil,
+                throughLayerIndex: nil,
+                insertingPaste: session
+              ) else {
+            return nil
+        }
+        return preview
+    }
+
     /// Returns the canvas background with the active moving pixels removed from their source.
     func nsImage(forPixelMovePreview session: PixelMoveSession) -> NSImage? {
         if let cachedMoveBackground, cachedMoveBackground.sessionID == session.id {
@@ -421,9 +439,35 @@ final class EditableImage {
         return image
     }
 
+    /// Returns the composite through the active layer underneath a floating paste.
+    func nsImage(forPixelPastePreview session: PixelPasteSession) -> NSImage? {
+        if let cachedMoveBackground, cachedMoveBackground.sessionID == session.id {
+            return cachedMoveBackground.image
+        }
+        guard let bitmap = makeCompositeBitmap(
+            excludingActiveLayerRegion: nil,
+            throughLayerIndex: activeLayerIndex
+        ) else {
+            return nil
+        }
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        cachedMoveBackground = (session.id, image)
+        return image
+    }
+
     /// Returns the cached transparent composite of layers above the moving layer.
     func nsImage(abovePixelMovePreview session: PixelMoveSession) -> NSImage? {
-        if let cachedMoveForeground, cachedMoveForeground.sessionID == session.id {
+        nsImage(aboveActiveLayerPreviewWithID: session.id)
+    }
+
+    /// Returns the transparent composite of visible layers above a floating paste.
+    func nsImage(abovePixelPastePreview session: PixelPasteSession) -> NSImage? {
+        nsImage(aboveActiveLayerPreviewWithID: session.id)
+    }
+
+    private func nsImage(aboveActiveLayerPreviewWithID sessionID: UUID) -> NSImage? {
+        if let cachedMoveForeground, cachedMoveForeground.sessionID == sessionID {
             return cachedMoveForeground.image
         }
         guard activeLayerIndex + 1 < layers.count,
@@ -437,7 +481,7 @@ final class EditableImage {
         bitmap.size = self.bitmap.size
         let image = NSImage(size: bitmap.size)
         image.addRepresentation(bitmap)
-        cachedMoveForeground = (session.id, image)
+        cachedMoveForeground = (sessionID, image)
         return image
     }
 
@@ -451,7 +495,8 @@ final class EditableImage {
     private func makeCompositeBitmap(
         excludingActiveLayerRegion excludedRegion: PixelRectangle?,
         throughLayerIndex: Int?,
-        inserting session: PixelMoveSession? = nil
+        inserting session: PixelMoveSession? = nil,
+        insertingPaste pasteSession: PixelPasteSession? = nil
     ) -> NSBitmapImageRep? {
         guard let composite = makeTransparentCompositeBitmap(),
               Self.clearBitmap(composite) else {
@@ -468,6 +513,15 @@ final class EditableImage {
                 guard overlayPixelRegion(
                     session.pixelRegion,
                     at: session.destinationRectangle,
+                    over: composite
+                ) else {
+                    return nil
+                }
+            }
+            if index == activeLayerIndex, let pasteSession {
+                guard overlayPixelRegion(
+                    pasteSession.pixelRegion,
+                    at: pasteSession.destinationRectangle,
                     over: composite
                 ) else {
                     return nil

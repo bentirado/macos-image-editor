@@ -190,6 +190,10 @@ final class ImageCanvasView: NSView {
             imageToDraw = editableImage?.nsImage(forPixelMovePreview: pixelMovePreview)
                 ?? editableImage?.nsImage
                 ?? image
+        } else if activeLayerIsVisible, let pixelPastePreview {
+            imageToDraw = editableImage?.nsImage(forPixelPastePreview: pixelPastePreview)
+                ?? editableImage?.nsImage
+                ?? image
         } else {
             imageToDraw = editableImage?.nsImage ?? image
         }
@@ -235,6 +239,19 @@ final class ImageCanvasView: NSView {
                 operation: .sourceOver,
                 fraction: 1
             )
+            if let upperLayersImage = editableImage?.nsImage(abovePixelPastePreview: pixelPastePreview) {
+                upperLayersImage.draw(
+                    in: NSRect(
+                        x: geometry.x,
+                        y: geometry.y,
+                        width: geometry.width,
+                        height: geometry.height
+                    ),
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1
+                )
+            }
         }
         
         guard let selection = selectionManager.selection else {

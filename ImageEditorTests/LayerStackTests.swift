@@ -422,6 +422,38 @@ final class LayerStackTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: upperLayer.bitmap)), upperPixelsBefore)
     }
 
+    /// A floating paste on a lower layer stays behind opaque pixels on visible upper layers.
+    func testFloatingPastePreviewKeepsUpperLayerAboveLowerLayerPaste() throws {
+        let editableImage = try makeEditableImage(width: 4, height: 1)
+        let baseLayer = try XCTUnwrap(editableImage.layers.first)
+        let copiedRed = color(red: 1, green: 0, blue: 0)
+        let upperBlue = color(red: 0, green: 0, blue: 1)
+        baseLayer.bitmap.setColor(copiedRed, atX: 0, y: 0)
+        let copiedPixels = try XCTUnwrap(editableImage.copyPixels(in: Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(width: 1, height: 1))
+        )))
+
+        let layer2 = editableImage.addLayer(name: "Layer 2")
+        layer2.bitmap.setColor(upperBlue, atX: 2, y: 0)
+        let layer3 = editableImage.addLayer(name: "Layer 3")
+        XCTAssertTrue(editableImage.moveLayer(id: layer3.id, toIndex: 1))
+        XCTAssertEqual(editableImage.layers.map(\.id), [baseLayer.id, layer3.id, layer2.id])
+
+        let paste = try XCTUnwrap(editableImage.beginPixelPaste(copiedPixels))
+        XCTAssertEqual(paste.destinationRectangle.x, 1)
+        _ = paste.setOffset(byX: 1, byY: 0)
+        editableImage.setFloatingPixelPaste(paste)
+
+        let preview = try XCTUnwrap(editableImage.compositedBitmap(forPixelPastePreview: paste))
+
+        assertColor(upperBlue, equals: preview.colorAt(x: 2, y: 0))
+        assertColor(copiedRed, equals: paste.pixelRegion.colorAt(x: 0, y: 0))
+        XCTAssertEqual(try XCTUnwrap(layer3.bitmap.colorAt(x: 2, y: 0)).alphaComponent, 0, accuracy: 0.01)
+        assertColor(upperBlue, equals: layer2.bitmap.colorAt(x: 2, y: 0))
+    }
+
     /// Measures first-draw cost for a selected region in a 1024×1024 two-layer image.
     func testMeasureLargeLayerMovePreviewComposite() throws {
         let sourceBitmap = try makeBitmap(width: 1024, height: 1024)
