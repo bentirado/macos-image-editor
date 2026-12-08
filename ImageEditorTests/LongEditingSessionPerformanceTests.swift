@@ -143,6 +143,68 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         print(report)
     }
 
+    /// Measures full-canvas selection extraction separately and checks representative copied pixels.
+    func testMeasureFullImageCopyExtraction() throws {
+        let fixture = try makeBenchmarkFixture()
+        defer {
+            if let temporaryDirectory = fixture.temporaryDirectory {
+                try? FileManager.default.removeItem(at: temporaryDirectory)
+            }
+        }
+
+        let editableImage = try XCTUnwrap(EditableImage(document: fixture.document))
+        let sourceBitmap = editableImage.bitmap
+        let imageWidth = sourceBitmap.pixelsWide
+        let imageHeight = sourceBitmap.pixelsHigh
+        let wholeImageGeometry = try XCTUnwrap(
+            SelectionGeometry(width: Double(imageWidth), height: Double(imageHeight))
+        )
+        let wholeImageSelection = Selection(x: 0, y: 0, geometry: wholeImageGeometry)
+        let samplePoints = [
+            (0, 0),
+            (imageWidth - 1, 0),
+            (0, imageHeight - 1),
+            (imageWidth - 1, imageHeight - 1),
+            (imageWidth / 2, imageHeight / 2)
+        ]
+        let sourceSamples = try samplePoints.map { x, y in
+            try rgbaComponents(sourceBitmap, x: x, y: y)
+        }
+        let originalRevision = editableImage.revision
+        var extractionTimings: [String] = []
+
+        for sampleIndex in 0..<5 {
+            let start = ProcessInfo.processInfo.systemUptime
+            let copiedPixels = try XCTUnwrap(editableImage.copyPixels(in: wholeImageSelection))
+            let extractionSeconds = ProcessInfo.processInfo.systemUptime - start
+
+            XCTAssertEqual(copiedPixels.pixelsWide, imageWidth)
+            XCTAssertEqual(copiedPixels.pixelsHigh, imageHeight)
+            for (pointIndex, point) in samplePoints.enumerated() {
+                let copiedSample = try rgbaComponents(copiedPixels, x: point.0, y: point.1)
+                for componentIndex in 0..<4 {
+                    XCTAssertEqual(
+                        copiedSample[componentIndex],
+                        sourceSamples[pointIndex][componentIndex],
+                        accuracy: 0.01,
+                        "Copied sample at (\(point.0), \(point.1)) must match the source"
+                    )
+                }
+            }
+            XCTAssertEqual(editableImage.revision, originalRevision)
+            extractionTimings.append("copy sample \(sampleIndex + 1): \(extractionSeconds)s")
+        }
+
+        let report = extractionTimings.joined(separator: "\n")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "Full-image copy extraction timings"
+        attachment.lifetime = .keepAlways
+        XCTContext.runActivity(named: "Full-image copy extraction timing samples") { activity in
+            activity.add(attachment)
+        }
+        print(report)
+    }
+
     private func runEditingSession(
         cycles: Int,
         startingSelectionX: Int,
@@ -243,6 +305,11 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         }
 
         return (true, selectionX, maximumRetainedUndoBytes)
+    }
+
+    private func rgbaComponents(_ bitmap: NSBitmapImageRep, x: Int, y: Int) throws -> [CGFloat] {
+        let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+        return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
     }
 
     private struct BenchmarkFixture {

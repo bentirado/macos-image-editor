@@ -1928,6 +1928,12 @@ final class EditableImage {
             return nil
         }
 
+        if let copiedRows = copyPackedPixelRows(from: bitmap, into: region, rectangle: rectangle) {
+            guard copiedRows else { return nil }
+            region.size = CGSize(width: rectangle.width, height: rectangle.height)
+            return region
+        }
+
         var samples = [Int](repeating: 0, count: samplesPerPixel)
         let copied = samples.withUnsafeMutableBufferPointer { buffer in
             guard let baseAddress = buffer.baseAddress else {
@@ -1950,6 +1956,68 @@ final class EditableImage {
         }
         region.size = CGSize(width: rectangle.width, height: rectangle.height)
         return region
+    }
+
+    /// Copies packed byte-aligned bitmap rows directly, avoiding per-pixel AppKit calls.
+    /// Returns nil when either bitmap layout is unsupported, false on invalid storage bounds,
+    /// and true after all selected rows have been copied.
+    private func copyPackedPixelRows(
+        from source: NSBitmapImageRep,
+        into destination: NSBitmapImageRep,
+        rectangle: PixelRectangle
+    ) -> Bool? {
+        guard !source.isPlanar,
+              !destination.isPlanar,
+              source.bitsPerPixel > 0,
+              source.bitsPerPixel.isMultiple(of: 8),
+              destination.bitsPerPixel == source.bitsPerPixel,
+              source.bitsPerSample == destination.bitsPerSample,
+              source.samplesPerPixel == destination.samplesPerPixel,
+              source.hasAlpha == destination.hasAlpha,
+              source.colorSpaceName == destination.colorSpaceName,
+              source.bitmapFormat == destination.bitmapFormat else {
+            return nil
+        }
+
+        guard rectangle.x >= 0,
+              rectangle.y >= 0,
+              rectangle.width > 0,
+              rectangle.height > 0,
+              rectangle.x <= source.pixelsWide - rectangle.width,
+              rectangle.y <= source.pixelsHigh - rectangle.height else {
+            return false
+        }
+
+        let bytesPerPixel = source.bitsPerPixel / 8
+        let (sourcePixelOffset, sourceOffsetOverflow) = rectangle.x.multipliedReportingOverflow(by: bytesPerPixel)
+        let (copyByteCount, copySizeOverflow) = rectangle.width.multipliedReportingOverflow(by: bytesPerPixel)
+        let (sourceRowEnd, sourceEndOverflow) = sourcePixelOffset.addingReportingOverflow(copyByteCount)
+        guard !sourceOffsetOverflow,
+              !copySizeOverflow,
+              !sourceEndOverflow,
+              source.bytesPerRow >= sourceRowEnd,
+              destination.bytesPerRow >= copyByteCount,
+              let sourceData = source.bitmapData,
+              let destinationData = destination.bitmapData else {
+            return false
+        }
+
+        for row in 0..<rectangle.height {
+            let (sourceRowOffset, sourceRowOverflow) = (rectangle.y + row).multipliedReportingOverflow(by: source.bytesPerRow)
+            let (destinationRowOffset, destinationRowOverflow) = row.multipliedReportingOverflow(by: destination.bytesPerRow)
+            let (sourceByteOffset, sourceByteOverflow) = sourceRowOffset.addingReportingOverflow(sourcePixelOffset)
+            guard !sourceRowOverflow,
+                  !destinationRowOverflow,
+                  !sourceByteOverflow else {
+                return false
+            }
+
+            destinationData.advanced(by: destinationRowOffset).update(
+                from: sourceData.advanced(by: sourceByteOffset),
+                count: copyByteCount
+            )
+        }
+        return true
     }
 
     private func makeRGBARegion(from source: NSBitmapImageRep) -> NSBitmapImageRep? {
