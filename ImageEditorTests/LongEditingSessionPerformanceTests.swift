@@ -6,11 +6,20 @@ import XCTest
 final class LongEditingSessionPerformanceTests: XCTestCase {
     private let selectedRegionSize = 256
     private let cyclesPerSample = 10
+    private let benchmarkImageSize = 1340
+    private let benchmarkImageHeight = 1808
 
     /// Measures five consecutive ten-cycle editing batches on the same document.
-    func testMeasureRepeatedEditingSessionOnHalloweenPNG() throws {
-        let document = try ImageLoader.load(from: halloweenImageURL())
-        let editableImage = try XCTUnwrap(EditableImage(document: document))
+    /// Uses the local Halloween PNG when available and a generated patterned PNG otherwise.
+    func testMeasureRepeatedEditingSessionOnRepresentativePNG() throws {
+        let fixture = try makeBenchmarkFixture()
+        defer {
+            if let temporaryDirectory = fixture.temporaryDirectory {
+                try? FileManager.default.removeItem(at: temporaryDirectory)
+            }
+        }
+
+        let editableImage = try XCTUnwrap(EditableImage(document: fixture.document))
         let imageWidth = Int(editableImage.pixelSize.width)
         let imageHeight = Int(editableImage.pixelSize.height)
         var nextSelectionX = (imageWidth - selectedRegionSize) / 2
@@ -31,6 +40,21 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
                 "Repeated edits must respect the per-document undo-history budget"
             )
         }
+    }
+
+    /// The benchmark remains runnable on clean checkouts that do not include the local photo.
+    func testBenchmarkUsesGeneratedPNGWhenLocalPhotoIsMissing() throws {
+        let missingPhotoURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("missing-benchmark-photo-\(UUID().uuidString).png")
+        let fixture = try makeBenchmarkFixture(localPhotoURL: missingPhotoURL)
+        let temporaryDirectory = try XCTUnwrap(fixture.temporaryDirectory)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        XCTAssertEqual(fixture.document.pixelSize, CGSize(width: benchmarkImageSize, height: benchmarkImageHeight))
+        let bitmap = try XCTUnwrap(fixture.document.bitmapRepresentation)
+        let sample = try XCTUnwrap(bitmap.colorAt(x: benchmarkImageSize / 2, y: benchmarkImageHeight / 2))
+            .usingColorSpace(.deviceRGB)
+        XCTAssertGreaterThan(try XCTUnwrap(sample).alphaComponent, 0.99)
     }
 
     private func runEditingSession(
@@ -135,10 +159,68 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         return (true, selectionX, maximumRetainedUndoBytes)
     }
 
-    private func halloweenImageURL() -> URL {
+    private struct BenchmarkFixture {
+        let document: ImageDocument
+        let temporaryDirectory: URL?
+    }
+
+    private func makeBenchmarkFixture(localPhotoURL: URL? = nil) throws -> BenchmarkFixture {
+        let imageURL = localPhotoURL ?? repositoryRootURL().appendingPathComponent("halloween.png")
+        if FileManager.default.fileExists(atPath: imageURL.path) {
+            return BenchmarkFixture(
+                document: try ImageLoader.load(from: imageURL),
+                temporaryDirectory: nil
+            )
+        }
+
+        return try makePatternedPNGFixture()
+    }
+
+    private func makePatternedPNGFixture() throws -> BenchmarkFixture {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LongEditingSessionPerformance-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+
+        let bytesPerRow = benchmarkImageSize * 4
+        guard let context = CGContext(
+            data: nil,
+            width: benchmarkImageSize,
+            height: benchmarkImageHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else {
+            throw BenchmarkFixtureError.couldNotCreateBitmap
+        }
+
+        for y in 0..<benchmarkImageHeight {
+            for x in 0..<benchmarkImageSize {
+                let offset = y * bytesPerRow + x * 4
+                bytes[offset] = UInt8((x * 17 + y * 3) & 0xFF)
+                bytes[offset + 1] = UInt8((x * 5 + y * 19) & 0xFF)
+                bytes[offset + 2] = UInt8((x * 11 + y * 7) & 0xFF)
+                bytes[offset + 3] = 255
+            }
+        }
+
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        let pngData = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let imageURL = temporaryDirectory.appendingPathComponent("patterned-benchmark.png")
+        try pngData.write(to: imageURL, options: .atomic)
+        return BenchmarkFixture(
+            document: try ImageLoader.load(from: imageURL),
+            temporaryDirectory: temporaryDirectory
+        )
+    }
+
+    private func repositoryRootURL() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("halloween.png")
+    }
+
+    private enum BenchmarkFixtureError: Error {
+        case couldNotCreateBitmap
     }
 }
