@@ -1953,6 +1953,7 @@ final class EditableImage {
     }
 
     private func makeRGBARegion(from source: NSBitmapImageRep) -> NSBitmapImageRep? {
+        let fastPathColorSpace = supportsFastRGBARegion(from: source) ? source.colorSpaceName : nil
         guard let region = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: source.pixelsWide,
@@ -1961,11 +1962,19 @@ final class EditableImage {
             samplesPerPixel: 4,
             hasAlpha: true,
             isPlanar: false,
-            colorSpaceName: .deviceRGB,
+            colorSpaceName: fastPathColorSpace ?? .deviceRGB,
+            bitmapFormat: [.alphaNonpremultiplied],
             bytesPerRow: 0,
             bitsPerPixel: 0
         ) else {
             return nil
+        }
+
+        if fastPathColorSpace != nil,
+           let fastConversion = makeFastRGBARegion(from: source, into: region) {
+            guard fastConversion else { return nil }
+            region.size = CGSize(width: source.pixelsWide, height: source.pixelsHigh)
+            return region
         }
 
         for y in 0..<source.pixelsHigh {
@@ -1984,6 +1993,188 @@ final class EditableImage {
         }
         region.size = CGSize(width: source.pixelsWide, height: source.pixelsHigh)
         return region
+    }
+
+    /// Checks that a bitmap can be copied into a matching RGB color space with the packed fast path.
+    private func supportsFastRGBARegion(from source: NSBitmapImageRep) -> Bool {
+        guard source.bitsPerSample == 8,
+              !source.isPlanar,
+              source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB,
+              source.samplesPerPixel == 3 || source.samplesPerPixel == 4 else {
+            return false
+        }
+        if source.samplesPerPixel == 3 {
+            return source.bitmapFormat.isEmpty
+                && (source.bitsPerPixel == 24 || source.bitsPerPixel == 32)
+        }
+        return source.bitsPerPixel == 32
+            && (source.bitmapFormat.isEmpty
+                || source.bitmapFormat == [.alphaNonpremultiplied]
+                || source.bitmapFormat == [.alphaFirst]
+                || source.bitmapFormat == [.alphaFirst, .alphaNonpremultiplied])
+    }
+
+    /// Converts common packed 8-bit RGB bitmap layouts without allocating an AppKit color per pixel.
+    /// Returns nil when the source layout needs the color-managed fallback.
+    private func makeFastRGBARegion(
+        from source: NSBitmapImageRep,
+        into destination: NSBitmapImageRep
+    ) -> Bool? {
+        guard source.bitsPerSample == 8,
+              !source.isPlanar,
+              source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB,
+              (source.samplesPerPixel == 3 || source.samplesPerPixel == 4),
+              (source.bitsPerPixel == 24 || source.bitsPerPixel == 32),
+              let sourceData = source.bitmapData,
+              let destinationData = destination.bitmapData else {
+            return nil
+        }
+
+        let width = source.pixelsWide
+        let height = source.pixelsHigh
+        guard width > 0, height > 0, width <= Int.max / 4 else { return false }
+
+        if source.samplesPerPixel == 3 {
+            guard source.bitmapFormat.isEmpty else { return nil }
+            if source.bitsPerPixel == 24 {
+                var sourceBuffer = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(sourceData),
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: source.bytesPerRow
+                )
+                var destinationBuffer = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(destinationData),
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: destination.bytesPerRow
+                )
+                guard vImageConvert_RGB888toRGBA8888(
+                    &sourceBuffer,
+                    nil,
+                    Pixel_8.max,
+                    &destinationBuffer,
+                    false,
+                    vImage_Flags(kvImageNoFlags)
+                ) == kvImageNoError else {
+                    return false
+                }
+                return true
+            }
+
+            // Some PNG decoders use a padding byte for three-channel 32-bit rows.
+            guard source.bitsPerPixel == 32,
+                  source.bytesPerRow >= width * 4,
+                  destination.bytesPerRow >= width * 4 else { return false }
+            let workerCount = min(ProcessInfo.processInfo.activeProcessorCount, height)
+            let rowsPerWorker = (height + workerCount - 1) / workerCount
+            DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+                let startY = worker * rowsPerWorker
+                let endY = min(startY + rowsPerWorker, height)
+                for y in startY..<endY {
+                    let sourceRow = sourceData.advanced(by: y * source.bytesPerRow)
+                    let destinationRow = destinationData.advanced(by: y * destination.bytesPerRow)
+                    for x in 0..<width {
+                        let pixelOffset = x * 4
+                        destinationRow[pixelOffset] = sourceRow[pixelOffset]
+                        destinationRow[pixelOffset + 1] = sourceRow[pixelOffset + 1]
+                        destinationRow[pixelOffset + 2] = sourceRow[pixelOffset + 2]
+                        destinationRow[pixelOffset + 3] = UInt8.max
+                    }
+                }
+            }
+            return true
+        }
+
+        guard source.samplesPerPixel == 4,
+              source.bitsPerPixel == 32,
+              source.bytesPerRow >= width * 4,
+              destination.bytesPerRow >= width * 4 else { return nil }
+
+        let isAlphaFirst = source.bitmapFormat.contains(.alphaFirst)
+        let isNonpremultiplied = source.bitmapFormat.contains(.alphaNonpremultiplied)
+        guard source.bitmapFormat.isEmpty
+                || source.bitmapFormat == [.alphaNonpremultiplied]
+                || source.bitmapFormat == [.alphaFirst]
+                || source.bitmapFormat == [.alphaFirst, .alphaNonpremultiplied] else {
+            return nil
+        }
+
+        if !isAlphaFirst && isNonpremultiplied {
+            // This is already the destination's channel order and alpha representation.
+            for y in 0..<height {
+                destinationData.advanced(by: y * destination.bytesPerRow).update(
+                    from: sourceData.advanced(by: y * source.bytesPerRow),
+                    count: width * 4
+                )
+            }
+            return true
+        }
+
+        let tileHeight = min(64, height)
+        let scratchRowBytes = width * 4
+        guard tileHeight <= Int.max / scratchRowBytes else { return false }
+        let tileByteCount = scratchRowBytes * tileHeight
+        var sourceScratch = [UInt8](repeating: 0, count: tileByteCount)
+        let sourceToARGB: [UInt8] = isAlphaFirst ? [0, 1, 2, 3] : [3, 0, 1, 2]
+        let argbToRGBA: [UInt8] = [1, 2, 3, 0]
+        let flags = vImage_Flags(kvImageDoNotTile)
+
+        return sourceScratch.withUnsafeMutableBytes { scratchRawBuffer in
+            guard let scratchData = scratchRawBuffer.baseAddress else { return false }
+
+            for startY in stride(from: 0, to: height, by: tileHeight) {
+                let rows = min(tileHeight, height - startY)
+                var sourceBuffer = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(sourceData.advanced(by: startY * source.bytesPerRow)),
+                    height: vImagePixelCount(rows),
+                    width: vImagePixelCount(width),
+                    rowBytes: source.bytesPerRow
+                )
+                var scratchBuffer = vImage_Buffer(
+                    data: scratchData,
+                    height: vImagePixelCount(rows),
+                    width: vImagePixelCount(width),
+                    rowBytes: scratchRowBytes
+                )
+                let convertedToARGB = sourceToARGB.withUnsafeBufferPointer { map in
+                    guard let mapAddress = map.baseAddress else { return false }
+                    return vImagePermuteChannels_ARGB8888(
+                        &sourceBuffer,
+                        &scratchBuffer,
+                        mapAddress,
+                        flags
+                    ) == kvImageNoError
+                }
+                guard convertedToARGB else { return false }
+                if !isNonpremultiplied,
+                   vImageUnpremultiplyData_ARGB8888(
+                    &scratchBuffer,
+                    &scratchBuffer,
+                    flags
+                   ) != kvImageNoError {
+                    return false
+                }
+
+                var destinationBuffer = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(destinationData.advanced(by: startY * destination.bytesPerRow)),
+                    height: vImagePixelCount(rows),
+                    width: vImagePixelCount(width),
+                    rowBytes: destination.bytesPerRow
+                )
+                let convertedToRGBA = argbToRGBA.withUnsafeBufferPointer { map in
+                    guard let mapAddress = map.baseAddress else { return false }
+                    return vImagePermuteChannels_ARGB8888(
+                        &scratchBuffer,
+                        &destinationBuffer,
+                        mapAddress,
+                        flags
+                    ) == kvImageNoError
+                }
+                guard convertedToRGBA else { return false }
+            }
+            return true
+        }
     }
 
     private func makeSourceOverRegion(

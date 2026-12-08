@@ -57,6 +57,92 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(sample).alphaComponent, 0.99)
     }
 
+    /// Measures the full-image copy, clipboard, new-layer, and floating-paste path.
+    func testMeasureFullImageCopyPasteToNewLayer() throws {
+        let fixture = try makeBenchmarkFixture()
+        defer {
+            if let temporaryDirectory = fixture.temporaryDirectory {
+                try? FileManager.default.removeItem(at: temporaryDirectory)
+            }
+        }
+
+        let imageWidth = Int(fixture.document.pixelSize.width)
+        let imageHeight = Int(fixture.document.pixelSize.height)
+        let imageCopies = try (0..<5).map { _ in
+            try XCTUnwrap(EditableImage(document: fixture.document))
+        }
+        let pasteboards = try (0..<imageCopies.count).map { _ in
+            NSPasteboard(name: NSPasteboard.Name("FullImageClipboardPerformance-\(UUID().uuidString)"))
+        }
+        defer { pasteboards.forEach { $0.releaseGlobally() } }
+        let wholeImageGeometry = try XCTUnwrap(
+            SelectionGeometry(width: Double(imageWidth), height: Double(imageHeight))
+        )
+        let wholeImageSelection = Selection(x: 0, y: 0, geometry: wholeImageGeometry)
+        var sampleReports: [String] = []
+        for sampleIndex in imageCopies.indices {
+            let editableImage = imageCopies[sampleIndex]
+            let pasteboard = pasteboards[sampleIndex]
+
+            let copyStart = ProcessInfo.processInfo.systemUptime
+            let copiedPixels = editableImage.copyPixels(in: wholeImageSelection)
+            let extractionSeconds = ProcessInfo.processInfo.systemUptime - copyStart
+            guard let copiedPixels else {
+                XCTFail("Expected the full image selection to be copied")
+                return
+            }
+
+            let clipboardWriteStart = ProcessInfo.processInfo.systemUptime
+            let didWriteToClipboard = ImageClipboard.write(copiedPixels, to: pasteboard)
+            let clipboardWriteSeconds = ProcessInfo.processInfo.systemUptime - clipboardWriteStart
+            guard didWriteToClipboard else {
+                XCTFail("Expected the copied full image to be written to the clipboard")
+                return
+            }
+
+            let layerAddStart = ProcessInfo.processInfo.systemUptime
+            let newLayer = editableImage.addLayer(name: "Full Image Paste")
+            let layerAddSeconds = ProcessInfo.processInfo.systemUptime - layerAddStart
+            XCTAssertTrue(editableImage.activeLayerID == newLayer.id)
+
+            let clipboardReadStart = ProcessInfo.processInfo.systemUptime
+            let clipboardPixels = ImageClipboard.read(from: pasteboard)
+            let clipboardReadSeconds = ProcessInfo.processInfo.systemUptime - clipboardReadStart
+            guard let clipboardPixels else {
+                XCTFail("Expected the full image clipboard contents to be decoded")
+                return
+            }
+
+            let beginPasteStart = ProcessInfo.processInfo.systemUptime
+            let pasteSession = editableImage.beginPixelPaste(clipboardPixels)
+            let beginPasteSeconds = ProcessInfo.processInfo.systemUptime - beginPasteStart
+            guard let pasteSession else {
+                XCTFail("Expected the decoded full image to begin a paste on the new layer")
+                return
+            }
+            editableImage.setFloatingPixelPaste(pasteSession)
+
+            XCTAssertEqual(pasteSession.pixelRegion.pixelsWide, imageWidth)
+            XCTAssertEqual(pasteSession.pixelRegion.pixelsHigh, imageHeight)
+            XCTAssertTrue(editableImage.floatingPixelPaste === pasteSession)
+            sampleReports.append(
+                "Full-image clipboard sample \(sampleIndex + 1): " +
+                "extract=\(extractionSeconds)s, clipboardWrite=\(clipboardWriteSeconds)s, " +
+                "addLayer=\(layerAddSeconds)s, clipboardRead=\(clipboardReadSeconds)s, " +
+                "beginPixelPaste=\(beginPasteSeconds)s"
+            )
+        }
+
+        let report = sampleReports.joined(separator: "\n")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "Full-image clipboard timing samples"
+        attachment.lifetime = .keepAlways
+        XCTContext.runActivity(named: "Full-image clipboard stage timings") { activity in
+            activity.add(attachment)
+        }
+        print(report)
+    }
+
     private func runEditingSession(
         cycles: Int,
         startingSelectionX: Int,
