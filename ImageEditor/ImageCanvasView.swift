@@ -1,4 +1,7 @@
 import AppKit
+import os.signpost
+
+private let canvasPerformanceLog = OSLog(subsystem: "ImageEditor", category: "Canvas")
 
 /// Draws the editable image and routes pointer input to selection or pixel movement.
 final class ImageCanvasView: NSView {
@@ -174,6 +177,12 @@ final class ImageCanvasView: NSView {
     }
     
     override func draw(_ dirtyRect: NSRect) {
+        let signpostID = OSSignpostID(log: canvasPerformanceLog)
+        os_signpost(.begin, log: canvasPerformanceLog, name: "Canvas Draw", signpostID: signpostID)
+        defer {
+            os_signpost(.end, log: canvasPerformanceLog, name: "Canvas Draw", signpostID: signpostID)
+        }
+
         super.draw(dirtyRect)
         
         NSColor.controlBackgroundColor.setFill()
@@ -399,6 +408,12 @@ final class ImageCanvasView: NSView {
     }
     
     override func mouseDragged(with event: NSEvent) {
+        let signpostID = OSSignpostID(log: canvasPerformanceLog)
+        os_signpost(.begin, log: canvasPerformanceLog, name: "Drag Event", signpostID: signpostID)
+        defer {
+            os_signpost(.end, log: canvasPerformanceLog, name: "Drag Event", signpostID: signpostID)
+        }
+
         let canvasPoint = convert(event.locationInWindow, from: nil)
         if case let .pan(startPoint, startingOffset) = dragOperation {
             viewport?.setPanOffset(

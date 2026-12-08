@@ -110,6 +110,106 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         assertSelection("x=140,y=40,width=30,height=30", on: canvas)
     }
 
+    /// Measures canvas drag handling and draw intervals through XCTest signpost metrics.
+    func testMeasureCanvasDragAndDrawSignposts() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            if app.state != .notRunning {
+                app.terminate()
+            }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+
+        let subsystem = "ImageEditor"
+        let metrics: [XCTMetric] = [
+            XCTOSSignpostMetric(subsystem: subsystem, category: "Canvas", name: "Drag Event"),
+            XCTOSSignpostMetric(subsystem: subsystem, category: "Canvas", name: "Canvas Draw")
+        ]
+        measure(metrics: metrics) {
+            dragImagePoint(20, 40, to: 80, 100, in: canvas, window: window)
+        }
+    }
+
+    /// Measures pixel-move drag and drawing intervals on a large canvas with three visible layers.
+    func testMeasureLargeLayeredCanvasMoveSignposts() throws {
+        let fixture = try makeLargeFixture(width: 2048, height: 2048)
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            if app.state != .notRunning {
+                app.terminate()
+            }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+
+        let addLayer = app.buttons["Add Layer"]
+        XCTAssertTrue(addLayer.waitForExistence(timeout: 5))
+        addLayer.click()
+        XCTAssertTrue(app.buttons["Select Layer 2"].waitForExistence(timeout: 5))
+        addLayer.click()
+        XCTAssertTrue(app.buttons["Select Layer 3"].waitForExistence(timeout: 5))
+
+        let selectButton = app.radioButtons["Select"]
+        let moveButton = app.radioButtons["Move Pixels"]
+        XCTAssertTrue(selectButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(moveButton.isEnabled)
+        dragImagePoint(
+            512,
+            512,
+            to: 768,
+            768,
+            in: canvas,
+            window: window,
+            imageWidth: 2048,
+            imageHeight: 2048
+        )
+        XCTAssertEqual((canvas.value as? String), "x=512,y=512,width=256,height=256")
+        moveButton.click()
+
+        let metrics: [XCTMetric] = [
+            XCTOSSignpostMetric(subsystem: "ImageEditor", category: "Canvas", name: "Drag Event"),
+            XCTOSSignpostMetric(subsystem: "ImageEditor", category: "Canvas", name: "Canvas Draw")
+        ]
+        var selectionCenterX = 640
+        measure(metrics: metrics) {
+            dragImagePoint(
+                selectionCenterX,
+                640,
+                to: selectionCenterX + 256,
+                640,
+                in: canvas,
+                window: window,
+                imageWidth: 2048,
+                imageHeight: 2048
+            )
+            selectionCenterX += 256
+        }
+    }
+
     private struct Fixture {
         let directory: URL
         let url: URL
@@ -152,6 +252,45 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         return Fixture(directory: directory, url: url)
     }
 
+    private func makeLargeFixture(width: Int, height: Int) throws -> Fixture {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SelectionMoveLargeRegression-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let bytesPerRow = width * 4
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else {
+            throw FixtureError.couldNotCreateLargeBitmap
+        }
+
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = y * bytesPerRow + x * 4
+                bytes[offset] = UInt8((x * 13 + y * 3) & 0xFF)
+                bytes[offset + 1] = UInt8((x * 5 + y * 17) & 0xFF)
+                bytes[offset + 2] = UInt8((x * 11 + y * 7) & 0xFF)
+                bytes[offset + 3] = 255
+            }
+        }
+
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        bitmap.size = NSSize(width: width, height: height)
+        let url = directory.appendingPathComponent("Layer 1.png")
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: url, options: .atomic)
+        return Fixture(directory: directory, url: url)
+    }
+
+    private enum FixtureError: Error {
+        case couldNotCreateLargeBitmap
+    }
+
     private func assertSelection(
         _ expectedValue: String,
         on canvas: XCUIElement,
@@ -184,13 +323,19 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         to endX: Int,
         _ endY: Int,
         in canvas: XCUIElement,
-        window: XCUIElement
+        window: XCUIElement,
+        imageWidth: Int = 256,
+        imageHeight: Int = 256
     ) {
         let canvasFrame = canvas.frame
         let windowFrame = window.frame
-        let scale = min(canvasFrame.width / 256, canvasFrame.height / 256, 1)
-        let displayedWidth = 256 * scale
-        let displayedHeight = 256 * scale
+        let scale = min(
+            canvasFrame.width / CGFloat(imageWidth),
+            canvasFrame.height / CGFloat(imageHeight),
+            1
+        )
+        let displayedWidth = CGFloat(imageWidth) * scale
+        let displayedHeight = CGFloat(imageHeight) * scale
         let leftInset = (canvasFrame.width - displayedWidth) / 2
         let topInset = (canvasFrame.height - displayedHeight) / 2
 
