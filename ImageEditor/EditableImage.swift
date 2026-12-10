@@ -375,11 +375,8 @@ final class EditableImage {
         guard index != activeLayerIndex else { return true }
         guard commitFloatingEditForActiveLayer() else { return false }
         activeLayerIndex = index
-        rebalanceUndoMemoryLimits()
         prepareSelectionRestoreAfterLayerSwitch()
         publishSelectionClear()
-        invalidateCompositeCache()
-        revision += 1
         return true
     }
 
@@ -1264,8 +1261,25 @@ final class EditableImage {
     func commitFloatingPixelPaste() -> Bool {
         guard let session = floatingPixelPaste else { return true }
         guard ensureAlphaChannel(),
-              let previousPixels = makePixelRegion(from: bitmap, rectangle: session.destinationRectangle),
-              let compositedPixels = makeSourceOverRegion(session.pixelRegion, over: bitmap, at: session.destinationRectangle),
+              let previousPixels = makePixelRegion(from: bitmap, rectangle: session.destinationRectangle) else {
+            return false
+        }
+
+        let compositedPixels: NSBitmapImageRep?
+        if Self.hasMatchingPackedLayout(session.pixelRegion, previousPixels),
+           Self.isFullyTransparent(previousPixels) {
+            // Source-over onto a transparent destination is the source itself. Keeping this
+            // exact bitmap avoids both AppKit compositing and another full-region copy.
+            compositedPixels = session.pixelRegion
+        } else {
+            compositedPixels = makeSourceOverRegion(
+                session.pixelRegion,
+                over: bitmap,
+                at: session.destinationRectangle
+            )
+        }
+
+        guard let compositedPixels,
               copyPixelRegion(from: compositedPixels, toX: session.destinationRectangle.x, y: session.destinationRectangle.y) else {
             return false
         }
@@ -2281,6 +2295,43 @@ final class EditableImage {
         return result
     }
 
+    /// Detects transparent packed RGBA regions without invoking AppKit once per pixel.
+    private static func isFullyTransparent(_ bitmap: NSBitmapImageRep) -> Bool {
+        guard bitmap.bitsPerSample == 8,
+              !bitmap.isPlanar,
+              bitmap.samplesPerPixel == 4,
+              bitmap.bitsPerPixel == 32,
+              !bitmap.bitmapFormat.contains(.alphaFirst),
+              (bitmap.bitmapFormat.isEmpty || bitmap.bitmapFormat == [.alphaNonpremultiplied]),
+              bitmap.colorSpaceName == .deviceRGB || bitmap.colorSpaceName == .calibratedRGB,
+              let data = bitmap.bitmapData else {
+            return false
+        }
+        for y in 0..<bitmap.pixelsHigh {
+            let row = data.advanced(by: y * bitmap.bytesPerRow)
+            for x in 0..<bitmap.pixelsWide where row[x * 4 + 3] != 0 {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func hasMatchingPackedLayout(
+        _ lhs: NSBitmapImageRep,
+        _ rhs: NSBitmapImageRep
+    ) -> Bool {
+        !lhs.isPlanar
+            && !rhs.isPlanar
+            && lhs.bitsPerSample == rhs.bitsPerSample
+            && lhs.samplesPerPixel == rhs.samplesPerPixel
+            && lhs.bitsPerPixel == rhs.bitsPerPixel
+            && lhs.hasAlpha == rhs.hasAlpha
+            && lhs.colorSpaceName == rhs.colorSpaceName
+            && lhs.bitmapFormat == rhs.bitmapFormat
+            && lhs.pixelsWide == rhs.pixelsWide
+            && lhs.pixelsHigh == rhs.pixelsHigh
+    }
+
     /// Copies a destination region into a nonplanar, standard-layout bitmap suitable for drawing.
     private func makeContextCompatiblePixelRegion(
         from bitmap: NSBitmapImageRep,
@@ -2300,6 +2351,12 @@ final class EditableImage {
             bitsPerPixel: 0
         ) else {
             return nil
+        }
+
+        if let copiedRows = copyPackedPixelRows(from: bitmap, into: region, rectangle: rectangle) {
+            guard copiedRows else { return nil }
+            region.size = CGSize(width: rectangle.width, height: rectangle.height)
+            return region
         }
 
         let sampleCount = bitmap.samplesPerPixel
@@ -2373,6 +2430,10 @@ final class EditableImage {
     }
 
     private func clearPixelRegion(_ rectangle: PixelRectangle) -> Bool {
+        if let clearedPackedRows = clearPackedPixelRows(in: rectangle) {
+            return clearedPackedRows
+        }
+
         let samplesPerPixel = bitmap.samplesPerPixel
         guard samplesPerPixel > 0 else {
             return false
@@ -2395,6 +2456,47 @@ final class EditableImage {
         }
     }
 
+    /// Clears selected byte-aligned bitmap rows without making an AppKit pixel call per pixel.
+    /// Returns nil for unsupported layouts so callers can use the color-aware fallback.
+    private func clearPackedPixelRows(in rectangle: PixelRectangle) -> Bool? {
+        guard !bitmap.isPlanar,
+              bitmap.bitsPerPixel > 0,
+              bitmap.bitsPerPixel.isMultiple(of: 8) else {
+            return nil
+        }
+
+        guard rectangle.x >= 0,
+              rectangle.y >= 0,
+              rectangle.width > 0,
+              rectangle.height > 0,
+              rectangle.width <= bitmap.pixelsWide,
+              rectangle.height <= bitmap.pixelsHigh,
+              rectangle.x <= bitmap.pixelsWide - rectangle.width,
+              rectangle.y <= bitmap.pixelsHigh - rectangle.height,
+              let bitmapData = bitmap.bitmapData else {
+            return false
+        }
+
+        let bytesPerPixel = bitmap.bitsPerPixel / 8
+        let (startByte, startOverflow) = rectangle.x.multipliedReportingOverflow(by: bytesPerPixel)
+        let (byteCount, countOverflow) = rectangle.width.multipliedReportingOverflow(by: bytesPerPixel)
+        let (rowEnd, endOverflow) = startByte.addingReportingOverflow(byteCount)
+        guard !startOverflow,
+              !countOverflow,
+              !endOverflow,
+              bitmap.bytesPerRow >= rowEnd else {
+            return false
+        }
+
+        for row in 0..<rectangle.height {
+            let (sourceRow, rowOverflow) = (rectangle.y + row).multipliedReportingOverflow(by: bitmap.bytesPerRow)
+            let (byteOffset, offsetOverflow) = sourceRow.addingReportingOverflow(startByte)
+            guard !rowOverflow, !offsetOverflow else { return false }
+            bitmapData.advanced(by: byteOffset).update(repeating: 0, count: byteCount)
+        }
+        return true
+    }
+
     private func copyPixelRegion(
         from source: NSBitmapImageRep,
         toX destinationX: Int,
@@ -2409,6 +2511,15 @@ final class EditableImage {
         destinationX: Int,
         y destinationY: Int
     ) -> Bool {
+        if let copiedRows = copyPackedPixelRows(
+            from: source,
+            to: destination,
+            destinationX: destinationX,
+            destinationY: destinationY
+        ) {
+            return copiedRows
+        }
+
         let samplesPerPixel = destination.samplesPerPixel
         guard samplesPerPixel > 0,
               source.samplesPerPixel == samplesPerPixel,
@@ -2435,6 +2546,70 @@ final class EditableImage {
             }
             return true
         }
+    }
+
+    /// Copies rows directly when source and destination use identical packed pixel layouts.
+    /// Returns nil for unsupported formats so the caller can use AppKit's pixel conversion path.
+    private static func copyPackedPixelRows(
+        from source: NSBitmapImageRep,
+        to destination: NSBitmapImageRep,
+        destinationX: Int,
+        destinationY: Int
+    ) -> Bool? {
+        guard !source.isPlanar,
+              !destination.isPlanar,
+              source.bitsPerPixel > 0,
+              source.bitsPerPixel.isMultiple(of: 8),
+              source.bitsPerPixel == destination.bitsPerPixel,
+              source.bitsPerSample == destination.bitsPerSample,
+              source.samplesPerPixel == destination.samplesPerPixel,
+              source.hasAlpha == destination.hasAlpha,
+              source.colorSpaceName == destination.colorSpaceName,
+              source.bitmapFormat == destination.bitmapFormat else {
+            return nil
+        }
+
+        guard source.pixelsWide > 0,
+              source.pixelsHigh > 0,
+              destinationX >= 0,
+              destinationY >= 0,
+              source.pixelsWide <= destination.pixelsWide - destinationX,
+              source.pixelsHigh <= destination.pixelsHigh - destinationY else {
+            return false
+        }
+
+        let bytesPerPixel = source.bitsPerPixel / 8
+        let (destinationPixelOffset, destinationOffsetOverflow) = destinationX.multipliedReportingOverflow(by: bytesPerPixel)
+        let (copyByteCount, copySizeOverflow) = source.pixelsWide.multipliedReportingOverflow(by: bytesPerPixel)
+        let (destinationRowEnd, rowEndOverflow) = destinationPixelOffset.addingReportingOverflow(copyByteCount)
+        guard !destinationOffsetOverflow,
+              !copySizeOverflow,
+              !rowEndOverflow,
+              source.bytesPerRow >= copyByteCount,
+              destination.bytesPerRow >= destinationRowEnd,
+              let sourceData = source.bitmapData,
+              let destinationData = destination.bitmapData else {
+            return false
+        }
+
+        for row in 0..<source.pixelsHigh {
+            let (sourceRowOffset, sourceRowOverflow) = row.multipliedReportingOverflow(by: source.bytesPerRow)
+            let (destinationRow, destinationRowOverflow) = (destinationY + row)
+                .multipliedReportingOverflow(by: destination.bytesPerRow)
+            let (destinationByteOffset, byteOffsetOverflow) = destinationRow
+                .addingReportingOverflow(destinationPixelOffset)
+            guard !sourceRowOverflow,
+                  !destinationRowOverflow,
+                  !byteOffsetOverflow else {
+                return false
+            }
+
+            destinationData.advanced(by: destinationByteOffset).update(
+                from: sourceData.advanced(by: sourceRowOffset),
+                count: copyByteCount
+            )
+        }
+        return true
     }
 
     /// Applies a captured move and records the destination pixels needed to undo it.

@@ -90,6 +90,39 @@ final class LayerStackTests: XCTestCase {
         XCTAssertFalse(editableImage.renameLayer(id: UUID(), to: "Missing"))
     }
 
+    /// Changing the editing target without changing pixels keeps the rendered composite cache.
+    func testSwitchingLayersWithoutPendingEditPreservesRenderedComposite() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 2)
+        let baseLayer = try XCTUnwrap(editableImage.layers.first)
+        baseLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let overlayLayer = editableImage.addLayer(name: "Overlay")
+        overlayLayer.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 1, y: 1)
+        let renderedComposite = editableImage.nsImage
+
+        XCTAssertTrue(editableImage.setActiveLayer(id: baseLayer.id))
+
+        XCTAssertTrue(
+            editableImage.nsImage === renderedComposite,
+            "Selecting a different editing layer does not change the rendered pixels"
+        )
+    }
+
+    /// Selecting a layer without editing its pixels does not increment that layer's content revision.
+    func testSwitchingLayersDoesNotIncrementContentRevision() throws {
+        let editableImage = try makeEditableImage(width: 2, height: 2)
+        let baseLayer = try XCTUnwrap(editableImage.layers.first)
+        let overlayLayer = editableImage.addLayer(name: "Overlay")
+        let overlayRevision = editableImage.revision
+
+        XCTAssertTrue(editableImage.setActiveLayer(id: baseLayer.id))
+        let baseRevision = editableImage.revision
+        XCTAssertTrue(editableImage.setActiveLayer(id: overlayLayer.id))
+
+        XCTAssertEqual(editableImage.revision, overlayRevision)
+        XCTAssertTrue(editableImage.setActiveLayer(id: baseLayer.id))
+        XCTAssertEqual(editableImage.revision, baseRevision)
+    }
+
     /// Switching layers commits a floating paste to its original layer before activating the target.
     func testSwitchingLayersCommitsFloatingPasteToOriginalLayer() throws {
         let editableImage = try makeEditableImage(width: 3, height: 1)

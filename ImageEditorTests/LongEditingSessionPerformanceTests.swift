@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import ImageEditor
 
-/// Measures cumulative edit cost and memory on a representative project image.
+/// Benchmarks cumulative editing, clipboard operations, and memory on a representative project image.
 final class LongEditingSessionPerformanceTests: XCTestCase {
     private let selectedRegionSize = 256
     private let cyclesPerSample = 10
@@ -205,6 +205,307 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         print(report)
     }
 
+    /// Measures large-selection copy, cut, active-layer switching, and the first composite refresh.
+    func testMeasureLargeCutAndLayerSwitch() throws {
+        let fixture = try makeOpaqueBenchmarkFixture()
+        defer {
+            if let temporaryDirectory = fixture.temporaryDirectory {
+                try? FileManager.default.removeItem(at: temporaryDirectory)
+            }
+        }
+
+        let editableImage = try XCTUnwrap(EditableImage(document: fixture.document))
+        let baseLayer = try XCTUnwrap(editableImage.layers.first)
+        XCTAssertFalse(baseLayer.bitmap.hasAlpha, "The first cut should exercise opaque-image alpha promotion")
+        let overlayLayer = editableImage.addLayer(name: "Cut Benchmark Overlay")
+        XCTAssertTrue(editableImage.setActiveLayer(id: baseLayer.id))
+
+        let imageWidth = editableImage.bitmap.pixelsWide
+        let imageHeight = editableImage.bitmap.pixelsHigh
+        let selectionInset = 16
+        let selection = Selection(
+            x: Double(selectionInset),
+            y: Double(selectionInset),
+            geometry: try XCTUnwrap(SelectionGeometry(
+                width: Double(imageWidth - selectionInset * 2),
+                height: Double(imageHeight - selectionInset * 2)
+            ))
+        )
+        let representativePoints = [
+            (selectionInset, selectionInset),
+            (imageWidth / 2, imageHeight / 2),
+            (0, 0)
+        ]
+        let sourceSamples = try representativePoints.map { x, y in
+            try rgbaComponents(editableImage.bitmap, x: x, y: y)
+        }
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("LargeCutLayerSwitch-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+
+        let copyStart = ProcessInfo.processInfo.systemUptime
+        let clipboardPixels = try XCTUnwrap(editableImage.copyPixels(in: selection))
+        let copySeconds = ProcessInfo.processInfo.systemUptime - copyStart
+
+        let clipboardWriteStart = ProcessInfo.processInfo.systemUptime
+        let didWriteClipboard = ImageClipboard.write(clipboardPixels, to: pasteboard)
+        let clipboardWriteSeconds = ProcessInfo.processInfo.systemUptime - clipboardWriteStart
+        XCTAssertTrue(didWriteClipboard)
+
+        let cutStart = ProcessInfo.processInfo.systemUptime
+        let cutPixels = try XCTUnwrap(editableImage.cutPixels(in: selection))
+        let cutSeconds = ProcessInfo.processInfo.systemUptime - cutStart
+
+        XCTAssertEqual(cutPixels.pixelsWide, Int(selection.geometry.width))
+        XCTAssertEqual(cutPixels.pixelsHigh, Int(selection.geometry.height))
+        for (pointIndex, point) in representativePoints.prefix(2).enumerated() {
+            let cutSample = try rgbaComponents(cutPixels, x: point.0 - selectionInset, y: point.1 - selectionInset)
+            for componentIndex in 0..<4 {
+                XCTAssertEqual(
+                    cutSample[componentIndex],
+                    sourceSamples[pointIndex][componentIndex],
+                    accuracy: 0.01,
+                    "Cut snapshot must preserve source pixels and alpha"
+                )
+            }
+            XCTAssertEqual(
+                try rgbaComponents(editableImage.bitmap, x: point.0, y: point.1)[3],
+                0,
+                accuracy: 0.01,
+                "Cut pixels must become transparent on the source layer"
+            )
+        }
+
+        let layerSwitchStart = ProcessInfo.processInfo.systemUptime
+        let didSwitchLayer = editableImage.setActiveLayer(id: overlayLayer.id)
+        let layerSwitchSeconds = ProcessInfo.processInfo.systemUptime - layerSwitchStart
+        XCTAssertTrue(didSwitchLayer)
+        XCTAssertEqual(editableImage.activeLayerID, overlayLayer.id)
+
+        let compositeRefreshStart = ProcessInfo.processInfo.systemUptime
+        let compositeImage = editableImage.nsImage
+        let compositeRefreshSeconds = ProcessInfo.processInfo.systemUptime - compositeRefreshStart
+        let compositeBitmap = try XCTUnwrap(
+            compositeImage.representations.compactMap { $0 as? NSBitmapImageRep }.first
+        )
+        XCTAssertEqual(try rgbaComponents(compositeBitmap, x: imageWidth / 2, y: imageHeight / 2)[3], 0, accuracy: 0.01)
+        XCTAssertEqual(
+            try rgbaComponents(compositeBitmap, x: 0, y: 0),
+            sourceSamples[2],
+            "Layer switching must preserve the composite outside the cut region"
+        )
+
+        XCTAssertTrue(editableImage.setActiveLayer(id: baseLayer.id))
+        XCTAssertTrue(editableImage.undoPixelMove(), "The cut should remain undoable after switching layers")
+        for (pointIndex, point) in representativePoints.prefix(2).enumerated() {
+            let restoredSample = try rgbaComponents(editableImage.bitmap, x: point.0, y: point.1)
+            for componentIndex in 0..<4 {
+                XCTAssertEqual(
+                    restoredSample[componentIndex],
+                    sourceSamples[pointIndex][componentIndex],
+                    accuracy: 0.01,
+                    "Undo after switching layers must restore the cut pixels"
+                )
+            }
+        }
+
+        let subsequentCutStart = ProcessInfo.processInfo.systemUptime
+        let subsequentCutPixels = try XCTUnwrap(editableImage.cutPixels(in: selection))
+        let subsequentCutSeconds = ProcessInfo.processInfo.systemUptime - subsequentCutStart
+        XCTAssertEqual(subsequentCutPixels.pixelsWide, cutPixels.pixelsWide)
+        XCTAssertEqual(subsequentCutPixels.pixelsHigh, cutPixels.pixelsHigh)
+        XCTAssertEqual(
+            try rgbaComponents(editableImage.bitmap, x: imageWidth / 2, y: imageHeight / 2)[3],
+            0,
+            accuracy: 0.01,
+            "A subsequent cut after undo should still clear the selected pixels"
+        )
+        XCTAssertTrue(editableImage.undoPixelMove(), "The subsequent cut should remain undoable")
+
+        let report = [
+            "copy extraction=\(copySeconds)s",
+            "clipboard write=\(clipboardWriteSeconds)s",
+            "first cut with opaque-image alpha promotion=\(cutSeconds)s",
+            "subsequent cut after undo=\(subsequentCutSeconds)s",
+            "layer switch=\(layerSwitchSeconds)s",
+            "first composite refresh=\(compositeRefreshSeconds)s"
+        ].joined(separator: "\n")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "Large cut and layer switch timings"
+        attachment.lifetime = .keepAlways
+        XCTContext.runActivity(named: "Large cut and layer switch stage timings") { activity in
+            activity.add(attachment)
+        }
+        print(report)
+    }
+
+    /// Measures committing a full-canvas floating paste directly and while switching layers.
+    func testMeasureLargeFloatingPasteCommitOnLayerSwitch() throws {
+        let fixture = try makeOpaqueBenchmarkFixture()
+        defer {
+            if let temporaryDirectory = fixture.temporaryDirectory {
+                try? FileManager.default.removeItem(at: temporaryDirectory)
+            }
+        }
+
+        let sourceImage = try XCTUnwrap(EditableImage(document: fixture.document))
+        let imageWidth = sourceImage.bitmap.pixelsWide
+        let imageHeight = sourceImage.bitmap.pixelsHigh
+        let fullCanvas = Selection(
+            x: 0,
+            y: 0,
+            geometry: try XCTUnwrap(SelectionGeometry(
+                width: Double(imageWidth),
+                height: Double(imageHeight)
+            ))
+        )
+        let sourcePixels = try XCTUnwrap(sourceImage.copyPixels(in: fullCanvas))
+        let expectedPixel = try rgbaComponents(sourcePixels, x: imageWidth / 2, y: imageHeight / 2)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("LargeFloatingPasteSwitch-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(ImageClipboard.write(sourcePixels, to: pasteboard))
+        let decodedPaste = try XCTUnwrap(ImageClipboard.read(from: pasteboard))
+        XCTAssertEqual(decodedPaste.pixelsWide, imageWidth)
+        XCTAssertEqual(decodedPaste.pixelsHigh, imageHeight)
+
+        let directCommitImage = try XCTUnwrap(EditableImage(document: fixture.document))
+        let directBaseLayer = try XCTUnwrap(directCommitImage.layers.first)
+        let directPasteLayer = directCommitImage.addLayer(name: "Direct Paste Commit")
+        let directFloatingSession = try XCTUnwrap(directCommitImage.beginPixelPaste(decodedPaste))
+        directCommitImage.setFloatingPixelPaste(directFloatingSession)
+
+        let directCommitStart = ProcessInfo.processInfo.systemUptime
+        let didDirectCommit = directCommitImage.commitFloatingPixelPaste()
+        let directCommitSeconds = ProcessInfo.processInfo.systemUptime - directCommitStart
+        XCTAssertTrue(didDirectCommit)
+        XCTAssertNil(directCommitImage.floatingPixelPaste)
+        assertRGBAComponents(
+            expectedPixel,
+            actual: try rgbaComponents(directPasteLayer.bitmap, x: imageWidth / 2, y: imageHeight / 2),
+            message: "A committed floating paste should preserve copied pixels"
+        )
+        XCTAssertTrue(directCommitImage.undoPixelMove())
+        XCTAssertEqual(
+            try rgbaComponents(directPasteLayer.bitmap, x: imageWidth / 2, y: imageHeight / 2)[3],
+            0,
+            accuracy: 0.01,
+            "Undo should restore the transparent destination below the pasted pixels"
+        )
+        XCTAssertGreaterThan(
+            try rgbaComponents(directBaseLayer.bitmap, x: imageWidth / 2, y: imageHeight / 2)[3],
+            0.99,
+            "Pasting to another layer must not change the source layer"
+        )
+
+        let switchImage = try XCTUnwrap(EditableImage(document: fixture.document))
+        let sourceLayer = try XCTUnwrap(switchImage.layers.first)
+        let pasteLayer = switchImage.addLayer(name: "Floating Paste")
+        let targetLayer = switchImage.addLayer(name: "Switch Target")
+        XCTAssertTrue(switchImage.setActiveLayer(id: pasteLayer.id))
+        let floatingSession = try XCTUnwrap(switchImage.beginPixelPaste(decodedPaste))
+        switchImage.setFloatingPixelPaste(floatingSession)
+        XCTAssertTrue(switchImage.floatingPixelPaste === floatingSession)
+
+        let switchCommitStart = ProcessInfo.processInfo.systemUptime
+        let didSwitchFromFloatingPaste = switchImage.setActiveLayer(id: targetLayer.id)
+        let switchCommitSeconds = ProcessInfo.processInfo.systemUptime - switchCommitStart
+        XCTAssertTrue(didSwitchFromFloatingPaste)
+        XCTAssertEqual(switchImage.activeLayerID, targetLayer.id)
+        XCTAssertNil(switchImage.floatingPixelPaste)
+        assertRGBAComponents(
+            expectedPixel,
+            actual: try rgbaComponents(pasteLayer.bitmap, x: imageWidth / 2, y: imageHeight / 2),
+            message: "Switching layers should commit the floating paste to its original layer"
+        )
+
+        let plainSwitchStart = ProcessInfo.processInfo.systemUptime
+        let didPlainSwitch = switchImage.setActiveLayer(id: sourceLayer.id)
+        let plainSwitchSeconds = ProcessInfo.processInfo.systemUptime - plainSwitchStart
+        XCTAssertTrue(didPlainSwitch)
+        XCTAssertEqual(switchImage.activeLayerID, sourceLayer.id)
+
+        XCTAssertTrue(switchImage.setActiveLayer(id: pasteLayer.id))
+        XCTAssertTrue(switchImage.undoPixelMove(), "The paste committed during layer switching should remain undoable")
+        XCTAssertEqual(
+            try rgbaComponents(pasteLayer.bitmap, x: imageWidth / 2, y: imageHeight / 2)[3],
+            0,
+            accuracy: 0.01,
+            "Undo after switching layers should restore the destination"
+        )
+
+        let report = [
+            "direct commitFloatingPixelPaste=\(directCommitSeconds)s",
+            "setActiveLayer with floating paste=\(switchCommitSeconds)s",
+            "plain setActiveLayer=\(plainSwitchSeconds)s"
+        ].joined(separator: "\n")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "Large floating paste commit and layer switch timings"
+        attachment.lifetime = .keepAlways
+        XCTContext.runActivity(named: "Large floating paste layer switch stage timings") { activity in
+            activity.add(attachment)
+        }
+        print(report)
+    }
+
+    /// Measures repeated active-layer changes after populating each layer's undo history.
+    func testMeasureRepeatedLayerSwitchesWithPopulatedUndoHistory() throws {
+        let editableImage = try makeLayerSwitchBenchmarkImage(width: 512, height: 512)
+        let layerCount = 8
+        var layers = [try XCTUnwrap(editableImage.layers.first)]
+        for layerIndex in 1..<layerCount {
+            layers.append(editableImage.addLayer(name: "Switch Benchmark \(layerIndex + 1)"))
+        }
+
+        let editSize = 32
+        let editGeometry = try XCTUnwrap(
+            SelectionGeometry(width: Double(editSize), height: Double(editSize))
+        )
+        for layer in layers {
+            XCTAssertTrue(editableImage.setActiveLayer(id: layer.id))
+            for editIndex in 0..<64 {
+                let x = (editIndex * 37) % (512 - editSize)
+                let y = (editIndex * 53) % (512 - editSize)
+                let selection = Selection(x: Double(x), y: Double(y), geometry: editGeometry)
+                XCTAssertNotNil(editableImage.cutPixels(in: selection))
+            }
+        }
+
+        let retainedHistoryBytesBeforeSwitching = editableImage.retainedUndoMemoryInBytes
+        for layer in layers {
+            XCTAssertTrue(editableImage.setActiveLayer(id: layer.id))
+            XCTAssertTrue(editableImage.canUndoPixelMove, "Each layer should retain its cut history")
+        }
+        let renderedComposite = editableImage.nsImage
+
+        let switchCount = 512
+        var currentLayerIndex = layers.count - 1
+        let switchingStart = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<switchCount {
+            let nextLayerIndex = (currentLayerIndex + 1) % layers.count
+            let nextLayer = layers[nextLayerIndex]
+            XCTAssertTrue(editableImage.setActiveLayer(id: nextLayer.id))
+            XCTAssertEqual(editableImage.activeLayerID, nextLayer.id)
+            currentLayerIndex = nextLayerIndex
+        }
+        let switchingSeconds = ProcessInfo.processInfo.systemUptime - switchingStart
+
+        XCTAssertEqual(editableImage.retainedUndoMemoryInBytes, retainedHistoryBytesBeforeSwitching)
+        XCTAssertTrue(editableImage.nsImage === renderedComposite)
+        for layer in layers {
+            XCTAssertTrue(editableImage.setActiveLayer(id: layer.id))
+            XCTAssertTrue(editableImage.canUndoPixelMove, "Layer switching must preserve undo history")
+        }
+
+        let report = "\(switchCount) layer switches with populated history: \(switchingSeconds)s " +
+            "(\(switchingSeconds / Double(switchCount))s per switch)"
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "Repeated layer-switch timing"
+        attachment.lifetime = .keepAlways
+        XCTContext.runActivity(named: "Repeated layer-switch timing") { activity in
+            activity.add(attachment)
+        }
+        print(report)
+    }
+
     private func runEditingSession(
         cycles: Int,
         startingSelectionX: Int,
@@ -312,6 +613,44 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
     }
 
+    private func assertRGBAComponents(
+        _ expected: [CGFloat],
+        actual: [CGFloat],
+        message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual.count, expected.count, message, file: file, line: line)
+        for index in 0..<min(expected.count, actual.count) {
+            XCTAssertEqual(expected[index], actual[index], accuracy: 0.01, message, file: file, line: line)
+        }
+    }
+
+    private func makeLayerSwitchBenchmarkImage(width: Int, height: Int) throws -> EditableImage {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bitmapFormat: [.alphaNonpremultiplied],
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        let imageSize = NSSize(width: width, height: height)
+        bitmap.size = imageSize
+        let image = NSImage(size: imageSize)
+        image.addRepresentation(bitmap)
+        let document = ImageDocument(
+            image: image,
+            sourceURL: URL(fileURLWithPath: "/tmp/repeated-layer-switch-benchmark.png")
+        )
+        return try XCTUnwrap(EditableImage(document: document))
+    }
+
     private struct BenchmarkFixture {
         let document: ImageDocument
         let temporaryDirectory: URL?
@@ -327,6 +666,56 @@ final class LongEditingSessionPerformanceTests: XCTestCase {
         }
 
         return try makePatternedPNGFixture()
+    }
+
+    private func makeOpaqueBenchmarkFixture() throws -> BenchmarkFixture {
+        let localPhotoURL = repositoryRootURL().appendingPathComponent("halloween.png")
+        if FileManager.default.fileExists(atPath: localPhotoURL.path) {
+            let document = try ImageLoader.load(from: localPhotoURL)
+            if let bitmap = document.bitmapRepresentation, !bitmap.hasAlpha {
+                return BenchmarkFixture(document: document, temporaryDirectory: nil)
+            }
+        }
+        return try makeOpaquePatternedPNGFixture()
+    }
+
+    private func makeOpaquePatternedPNGFixture() throws -> BenchmarkFixture {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LongEditingSessionOpaquePerformance-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        let bytesPerRow = benchmarkImageSize * 3
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: benchmarkImageSize,
+            pixelsHigh: benchmarkImageHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 3,
+            hasAlpha: false,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: bytesPerRow,
+            bitsPerPixel: 24
+        ))
+        guard let bytes = bitmap.bitmapData else {
+            throw BenchmarkFixtureError.couldNotCreateBitmap
+        }
+
+        for y in 0..<benchmarkImageHeight {
+            for x in 0..<benchmarkImageSize {
+                let offset = y * bitmap.bytesPerRow + x * 3
+                bytes[offset] = UInt8((x * 17 + y * 3) & 0xFF)
+                bytes[offset + 1] = UInt8((x * 5 + y * 19) & 0xFF)
+                bytes[offset + 2] = UInt8((x * 11 + y * 7) & 0xFF)
+            }
+        }
+
+        let pngData = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let imageURL = temporaryDirectory.appendingPathComponent("opaque-patterned-benchmark.png")
+        try pngData.write(to: imageURL, options: .atomic)
+        return BenchmarkFixture(
+            document: try ImageLoader.load(from: imageURL),
+            temporaryDirectory: temporaryDirectory
+        )
     }
 
     private func makePatternedPNGFixture() throws -> BenchmarkFixture {
