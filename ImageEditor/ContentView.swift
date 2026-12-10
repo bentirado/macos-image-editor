@@ -23,35 +23,35 @@ struct ContentView: View {
         let _ = editableImage?.revision
         VStack(spacing: 0) {
 
-            HStack(spacing: 8) {
-                Picker("", selection: $canvasTool) {
-                    Text("Select").tag(CanvasTool.selection)
-                    Text("Move Pixels")
-                        .tag(CanvasTool.movePixels)
-                        .disabled(editableImage?.supportsPixelMovement != true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Tool")
-                .accessibilityIdentifier("tool-picker")
-                .frame(width: 160)
-                .padding(6)
-                .background(toolbarGroupBackground)
+            HStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button {
+                        openImage()
+                    } label: {
+                        Label("Open Image", systemImage: "folder")
+                    }
+                    .accessibilityLabel("Open Image")
 
-                Button {
-                    guard let editableImage, let canvasSelection else { return }
-                    _ = editableImage.crop(to: canvasSelection)
-                } label: {
-                    Label("Crop", systemImage: "crop")
+                    Button {
+                        _ = savePNG(isSaveAs: true)
+                    } label: {
+                        Label("Save As PNG", systemImage: "square.and.arrow.down")
+                    }
+                    .accessibilityLabel("Save As PNG")
+                    .disabled(editableImage == nil)
+
                 }
-                .accessibilityLabel("Crop to Selection")
-                .disabled(editableImage?.canCrop(to: canvasSelection) != true)
                 .buttonStyle(.borderless)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(toolbarGroupBackground)
 
-                toolbarSeparator
+                if let document = openedDocument {
+                    Divider().frame(height: 18)
+                    Text(document.sourceURL.lastPathComponent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 12)
 
                 HStack(spacing: 4) {
                     Button {
@@ -88,48 +88,16 @@ struct ContentView: View {
                     .disabled(openedDocument == nil)
                 }
                 .buttonStyle(.borderless)
-                .padding(4)
-                .background(toolbarGroupBackground)
-
-                toolbarSeparator
-
-                HStack(spacing: 6) {
-                    Button {
-                        _ = savePNG(isSaveAs: true)
-                    } label: {
-                        Label("Save As PNG", systemImage: "square.and.arrow.down")
-                    }
-                    .accessibilityLabel("Save As PNG")
-                    .disabled(editableImage == nil)
-
-                    Button {
-                        openImage()
-                    } label: {
-                        Label("Open Image", systemImage: "folder")
-                    }
-                    .accessibilityLabel("Open Image")
-                }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(toolbarGroupBackground)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color(NSColor.windowBackgroundColor))
-            .zIndex(1)
-
-            if let document = openedDocument {
-                Text("Opened: \(document.sourceURL.lastPathComponent)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 8)
-            }
+            .background(Color(nsColor: .windowBackgroundColor))
             Divider()
                 .zIndex(1)
 
             HStack(spacing: 0) {
+                toolPalette
+                Divider()
                 ImageCanvas(
                     document: openedDocument,
                     editableImage: editableImage,
@@ -210,20 +178,64 @@ struct ContentView: View {
         }
     }
 
-    private var toolbarGroupBackground: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color(NSColor.controlBackgroundColor))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+    /// Keeps canvas modes together and separates the immediate crop action from them.
+    private var toolPalette: some View {
+        VStack(spacing: 5) {
+            Text("Tools")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 4)
+
+            toolButton("Select", symbol: "rectangle.dashed", tool: .selection)
+                .help("Rectangle Select (S)")
+            toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
+                .disabled(editableImage?.supportsPixelMovement != true)
+                .help("Move Selected Pixels (M)")
+
+            Divider().padding(.vertical, 3)
+
+            Button {
+                guard let editableImage, let canvasSelection else { return }
+                _ = editableImage.crop(to: canvasSelection)
+            } label: {
+                paletteIcon("crop")
             }
+            .accessibilityLabel("Crop to Selection")
+            .help("Crop to Selection")
+            .disabled(editableImage?.canCrop(to: canvasSelection) != true)
+        }
+        .buttonStyle(.plain)
+        .padding(8)
+        .frame(width: 58)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 
-    private var toolbarSeparator: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.12))
-            .frame(width: 1, height: 26)
-            .padding(.horizontal, 2)
+    /// Uses the same selection binding as menu shortcuts and paste.
+    private func toolButton(_ title: String, symbol: String, tool: CanvasTool) -> some View {
+        let selected = canvasTool == tool
+        return Button {
+            canvasTool = tool
+        } label: {
+            paletteIcon(symbol)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.accentColor.opacity(0.18))
+                            .strokeBorder(Color.accentColor, lineWidth: 1)
+                    }
+                }
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(selected ? "Selected" : "Not selected")
+    }
+
+    /// Gives every palette action the same icon size and click target.
+    private func paletteIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .medium))
+            .frame(width: 38, height: 34)
+            .contentShape(Rectangle())
     }
 
     private var layersPanel: some View {

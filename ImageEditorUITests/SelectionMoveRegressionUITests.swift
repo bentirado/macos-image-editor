@@ -5,8 +5,8 @@ import XCTest
 @MainActor
 final class SelectionMoveRegressionUITests: XCTestCase {
 
-    /// Ensures toolbar controls retain accessible names and the redundant content heading stays absent.
-    func testToolbarControlsRemainAccessibleWithoutRedundantHeading() throws {
+    /// Verifies editing tools flank the canvas opposite Layers and remain usable as buttons.
+    func testToolsAppearLeftOfCanvasAndLayersOnRight() throws {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
@@ -24,17 +24,28 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         }
         XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
 
-        let toolPicker = app.descendants(matching: .any)["tool-picker"]
-        let toolPickerExists = toolPicker.waitForExistence(timeout: 5)
-        XCTAssertTrue(toolPickerExists, "The tool picker needs a stable accessibility identifier")
-        if toolPickerExists {
-            XCTAssertEqual(toolPicker.label, "Tool", "The tool picker must retain its accessible name")
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        let selectOption = app.buttons["Select"]
+        let moveOption = app.buttons["Move Pixels"]
+        let crop = app.buttons["Crop to Selection"]
+        let addLayer = app.buttons["Add Layer"]
+        for control in [canvas, selectOption, moveOption, crop, addLayer] {
+            guard control.waitForExistence(timeout: 5) else {
+                XCTFail("Missing workspace control: \(control)")
+                return
+            }
         }
-        let selectOption = app.radioButtons["Select"]
-        let moveOption = app.radioButtons["Move Pixels"]
-        XCTAssertTrue(selectOption.waitForExistence(timeout: 5))
-        XCTAssertTrue(moveOption.waitForExistence(timeout: 5))
-        XCTAssertTrue(moveOption.isEnabled, "The image fixture should enable pixel movement")
+        for tool in [selectOption, moveOption, crop] {
+            XCTAssertLessThanOrEqual(tool.frame.maxX, canvas.frame.minX)
+            XCTAssertGreaterThanOrEqual(tool.frame.midY, canvas.frame.minY)
+            XCTAssertLessThanOrEqual(tool.frame.midY, canvas.frame.maxY)
+        }
+        XCTAssertGreaterThanOrEqual(addLayer.frame.minX, canvas.frame.maxX)
+        XCTAssertFalse(crop.isEnabled)
+        moveOption.click()
+        assertToolSelection(moveOption, otherTool: selectOption)
+        selectOption.click()
+        assertToolSelection(selectOption, otherTool: moveOption)
         XCTAssertTrue(app.buttons["Zoom Out"].exists)
         XCTAssertTrue(app.staticTexts["Zoom level"].exists)
         XCTAssertTrue(app.buttons["Zoom In"].exists)
@@ -44,8 +55,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Open Image"].exists)
         XCTAssertFalse(app.staticTexts["Image Editor"].exists, "The content should not repeat the app title")
 
-        let toolbarElements = [
-            toolPicker,
+        let workspaceElements = [
             selectOption,
             moveOption,
             app.buttons["Zoom Out"],
@@ -57,8 +67,8 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             app.buttons["Open Image"]
         ]
         let visibleWindowFrame = window.frame.insetBy(dx: -1, dy: -1)
-        for element in toolbarElements {
-            XCTAssertTrue(element.isHittable, "\(element.label) should be reachable in the toolbar")
+        for element in workspaceElements {
+            XCTAssertTrue(element.isHittable, "\(element.label) should be reachable in the workspace")
             XCTAssertTrue(
                 visibleWindowFrame.contains(element.frame),
                 "\(element.label) should fit within the window bounds"
@@ -87,8 +97,8 @@ final class SelectionMoveRegressionUITests: XCTestCase {
 
         let canvas = app.descendants(matching: .any)["image-canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
-        let selectButton = app.radioButtons["Select"]
-        let moveButton = app.radioButtons["Move Pixels"]
+        let selectButton = app.buttons["Select"]
+        let moveButton = app.buttons["Move Pixels"]
         XCTAssertTrue(selectButton.waitForExistence(timeout: 5))
 
         dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
@@ -173,8 +183,8 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         addLayer.click()
         XCTAssertTrue(app.buttons["Select Layer 3"].waitForExistence(timeout: 5))
 
-        let selectButton = app.radioButtons["Select"]
-        let moveButton = app.radioButtons["Move Pixels"]
+        let selectButton = app.buttons["Select"]
+        let moveButton = app.buttons["Move Pixels"]
         XCTAssertTrue(selectButton.waitForExistence(timeout: 5))
         XCTAssertTrue(moveButton.isEnabled)
         dragImagePoint(
@@ -305,13 +315,13 @@ final class SelectionMoveRegressionUITests: XCTestCase {
 
     private func assertToolSelection(_ selected: XCUIElement, otherTool: XCUIElement) {
         XCTAssertEqual(
-            (selected.value as? NSNumber)?.intValue,
-            1,
-            "Expected \(selected.label) to be selected after its shortcut"
+            selected.value as? String,
+            "Selected",
+            "Expected \(selected.label) to be selected"
         )
         XCTAssertEqual(
-            (otherTool.value as? NSNumber)?.intValue,
-            0,
+            otherTool.value as? String,
+            "Not selected",
             "Expected \(otherTool.label) to be deselected"
         )
     }

@@ -26,8 +26,8 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
 
         let canvas = app.descendants(matching: .any)["image-canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
-        let selectButton = app.radioButtons["Select"]
-        let moveButton = app.radioButtons["Move Pixels"]
+        let selectButton = app.buttons["Select"]
+        let moveButton = app.buttons["Move Pixels"]
         XCTAssertTrue(selectButton.waitForExistence(timeout: 5))
         XCTAssertTrue(moveButton.waitForExistence(timeout: 5))
         app.buttons["Fit"].click()
@@ -70,11 +70,11 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
             "The pasted preview should add a visible red patch; before=\(sourceRedPixelCount), after=\(redPixelCountAfterPaste)"
         )
         XCTAssertEqual(
-            (moveButton.value as? NSNumber)?.intValue,
-            1,
+            moveButton.value as? String,
+            "Selected",
             "Paste should switch the active tool to Move Pixels"
         )
-        XCTAssertEqual((selectButton.value as? NSNumber)?.intValue, 0)
+        XCTAssertEqual(selectButton.value as? String, "Not selected")
     }
 
     private struct Fixture {
