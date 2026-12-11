@@ -20,7 +20,7 @@ final class PixelMoveUndoRecord {
         destinationRectangle = session.destinationRectangle
         sourcePixels = session.pixelRegion
         self.previousDestinationPixels = previousDestinationPixels
-        memoryCostInBytes = session.undoMemoryCostInBytes
+        memoryCostInBytes = session.undoMemoryCost(previousDestination: previousDestinationPixels)
         self.beforeStateToken = beforeStateToken
         self.afterStateToken = afterStateToken
     }
@@ -181,7 +181,7 @@ final class PixelMoveUndoHistory {
         beforeStateToken: UUID? = nil,
         afterStateToken: UUID? = nil
     ) {
-        guard session.offset != PixelOffset(x: 0, y: 0) else {
+        guard session.isTransformed else {
             return
         }
         let entry = PixelMoveUndoRecord(

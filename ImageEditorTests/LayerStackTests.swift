@@ -404,6 +404,7 @@ final class LayerStackTests: XCTestCase {
         lowerLayer.bitmap.setColor(underlayGreen, atX: 1, y: 0)
         let upperLayer = editableImage.addLayer(name: "Upper")
         upperLayer.bitmap.setColor(upperBlue, atX: 1, y: 0)
+        XCTAssertTrue(editableImage.setActiveLayer(id: lowerLayer.id))
         let lowerSourceBefore = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: lowerLayer.bitmap))
         let lowerDestinationBefore = try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: lowerLayer.bitmap))
         let upperPixelsBefore = try XCTUnwrap(pixelSamples(atX: 1, y: 0, in: upperLayer.bitmap))

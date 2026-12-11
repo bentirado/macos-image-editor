@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 
-/// Covers creating a fresh selection after moving a prior pixel region.
+/// Covers canvas tools and editing workflows that move and resize selected pixels.
 @MainActor
 final class SelectionMoveRegressionUITests: XCTestCase {
 
@@ -118,6 +118,63 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         assertToolSelection(moveButton, otherTool: selectButton)
         dragImagePoint(85, 50, to: 145, 50, in: canvas, window: window)
         assertSelection("x=140,y=40,width=30,height=30", on: canvas)
+    }
+
+    /// A new selection commits both resizes and the move as a single undoable edit.
+    func testMovePixelsResizesVisiblePixelsAndRestoresThemWithUndoAndRedo() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        let select = app.buttons["Select"]
+        let move = app.buttons["Move Pixels"]
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (65, 60))
+
+        move.click()
+        assertToolSelection(move, otherTool: select)
+        dragImagePoint(50, 70, to: 80, 80, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=60,height=40", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (65, 60), absentAt: (95, 90))
+
+        // Drag beyond the 3:2 rectangle to verify Shift locks the current aspect ratio.
+        XCUIElement.perform(withKeyModifiers: .shift) {
+            dragImagePoint(80, 80, to: 110, 125, in: canvas, window: window)
+        }
+        assertSelection("x=20,y=40,width=90,height=60", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (95, 90), absentAt: (95, 115))
+
+        dragImagePoint(65, 70, to: 175, 170, in: canvas, window: window)
+        assertSelection("x=130,y=140,width=90,height=60", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (205, 190), absentAt: (35, 55))
+
+        select.click()
+        assertToolSelection(select, otherTool: move)
+        dragImagePoint(80, 40, to: 110, 70, in: canvas, window: window)
+        assertSelection("x=80,y=40,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (205, 190), absentAt: (35, 55))
+
+        canvas.typeKey("z", modifierFlags: .command)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (205, 190))
+        canvas.typeKey("z", modifierFlags: [.command, .shift])
+        assertSelection("x=130,y=140,width=90,height=60", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (205, 190), absentAt: (35, 55))
     }
 
     /// Measures canvas drag handling and draw intervals through XCTest signpost metrics.
@@ -242,17 +299,21 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             bytesPerRow: 0,
             bitsPerPixel: 0
         ))
+        // Give the device RGB bitmap explicit components so the fixture renders consistently.
+        let clear = NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 0)
+        let red = NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1)
+        let blue = NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1)
         for y in 0..<256 {
             for x in 0..<256 {
-                bitmap.setColor(.clear, atX: x, y: y)
+                bitmap.setColor(clear, atX: x, y: y)
             }
         }
         for y in 40..<70 {
             for x in 20..<50 {
-                bitmap.setColor(.red, atX: x, y: y)
+                bitmap.setColor(red, atX: x, y: y)
             }
             for x in 80..<110 {
-                bitmap.setColor(.blue, atX: x, y: y)
+                bitmap.setColor(blue, atX: x, y: y)
             }
         }
 
@@ -326,6 +387,37 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         )
     }
 
+    /// Samples the red patch away from handles and borders, allowing for display color profiles and Retina scale.
+    private func assertRedPixels(
+        on canvas: XCUIElement,
+        presentAt inside: (Int, Int),
+        absentAt outside: (Int, Int),
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let frame = canvas.frame
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: canvas.screenshot().pngRepresentation))
+        let imageRect = fittedImageRect(in: CGRect(origin: .zero, size: frame.size), width: 256, height: 256)
+        for (point, expected) in [(inside, true), (outside, false)] {
+            let x = imageRect.minX + CGFloat(point.0) * imageRect.width / 256
+            let y = imageRect.minY + CGFloat(point.1) * imageRect.height / 256
+            let color = try XCTUnwrap(bitmap.colorAt(
+                x: Int(x * CGFloat(bitmap.pixelsWide) / frame.width),
+                y: Int(y * CGFloat(bitmap.pixelsHigh) / frame.height)
+            )?.usingColorSpace(.sRGB), file: file, line: line)
+            let isRed = color.redComponent > 0.7 && color.greenComponent < 0.4 && color.blueComponent < 0.4
+            XCTAssertEqual(isRed, expected, "Image point \(point) rendered as \(color)", file: file, line: line)
+        }
+    }
+
+    /// Fits the fixture at up to 100% in the coordinate system of the supplied canvas frame.
+    private func fittedImageRect(in frame: CGRect, width: Int, height: Int) -> CGRect {
+        let scale = min(frame.width / CGFloat(width), frame.height / CGFloat(height), 1)
+        let size = CGSize(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
+        return CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
+                      width: size.width, height: size.height)
+    }
+
     /// Maps top-left-origin image pixels through the fitted image rectangle inside the canvas.
     private func dragImagePoint(
         _ startX: Int,
@@ -337,22 +429,13 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         imageWidth: Int = 256,
         imageHeight: Int = 256
     ) {
-        let canvasFrame = canvas.frame
+        let imageRect = fittedImageRect(in: canvas.frame, width: imageWidth, height: imageHeight)
         let windowFrame = window.frame
-        let scale = min(
-            canvasFrame.width / CGFloat(imageWidth),
-            canvasFrame.height / CGFloat(imageHeight),
-            1
-        )
-        let displayedWidth = CGFloat(imageWidth) * scale
-        let displayedHeight = CGFloat(imageHeight) * scale
-        let leftInset = (canvasFrame.width - displayedWidth) / 2
-        let topInset = (canvasFrame.height - displayedHeight) / 2
 
         func coordinate(x: Int, y: Int) -> XCUICoordinate {
             let absolutePoint = CGPoint(
-                x: canvasFrame.minX + leftInset + CGFloat(x) * scale,
-                y: canvasFrame.minY + topInset + CGFloat(y) * scale
+                x: imageRect.minX + CGFloat(x) * imageRect.width / CGFloat(imageWidth),
+                y: imageRect.minY + CGFloat(y) * imageRect.height / CGFloat(imageHeight)
             )
             return window.coordinate(withNormalizedOffset: CGVector(
                 dx: (absolutePoint.x - windowFrame.minX) / windowFrame.width,

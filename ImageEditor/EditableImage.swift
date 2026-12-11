@@ -19,131 +19,6 @@ struct PixelRectangle: Equatable {
     var maxY: Int { y + height }
 }
 
-/// Holds a snapshot of selected pixels while they are moved over the image.
-final class PixelMoveSession {
-    let id = UUID()
-    let sourceSelection: Selection
-    let sourceRectangle: PixelRectangle
-    let pixelRegion: NSBitmapImageRep
-    let image: NSImage
-
-    private let imageWidth: Int
-    private let imageHeight: Int
-    private(set) var offset = PixelOffset(x: 0, y: 0)
-    private(set) var stateToken = UUID()
-    private var savedOffset: PixelOffset?
-    private var savedOffsetToken: UUID?
-
-    /// Estimated bytes retained by undo, including the old destination region.
-    var undoMemoryCostInBytes: Int {
-        let (regionBytes, regionOverflow) = pixelRegion.bytesPerPlane.multipliedReportingOverflow(
-            by: pixelRegion.numberOfPlanes
-        )
-        let (entryBytes, entryOverflow) = regionBytes.multipliedReportingOverflow(by: 2)
-        guard !regionOverflow, !entryOverflow, regionBytes > 0 else {
-            return Int.max
-        }
-        return entryBytes
-    }
-
-    var destinationRectangle: PixelRectangle {
-        PixelRectangle(
-            x: sourceRectangle.x + offset.x,
-            y: sourceRectangle.y + offset.y,
-            width: sourceRectangle.width,
-            height: sourceRectangle.height
-        )
-    }
-
-    fileprivate init(
-        sourceSelection: Selection,
-        sourceRectangle: PixelRectangle,
-        pixelRegion: NSBitmapImageRep,
-        imageWidth: Int,
-        imageHeight: Int
-    ) {
-        self.sourceSelection = sourceSelection
-        self.sourceRectangle = sourceRectangle
-        self.pixelRegion = pixelRegion
-        self.imageWidth = imageWidth
-        self.imageHeight = imageHeight
-        let image = NSImage(size: pixelRegion.size)
-        image.addRepresentation(pixelRegion)
-        self.image = image
-    }
-
-    /// Updates the floating position while keeping the whole region in the image.
-    @discardableResult
-    func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
-        let newOffset = PixelOffset(
-            x: min(max(x, -sourceRectangle.x), imageWidth - sourceRectangle.maxX),
-            y: min(max(y, -sourceRectangle.y), imageHeight - sourceRectangle.maxY)
-        )
-        if newOffset != offset {
-            offset = newOffset
-            if newOffset == savedOffset, let savedOffsetToken {
-                stateToken = savedOffsetToken
-            } else {
-                stateToken = UUID()
-            }
-        }
-        return offset
-    }
-
-    /// Remembers this floating position so returning to it restores its saved token.
-    fileprivate func markCurrentPositionSaved() -> UUID {
-        savedOffset = offset
-        savedOffsetToken = stateToken
-        return stateToken
-    }
-}
-
-/// Holds copied pixels above the image until a paste is committed or canceled.
-final class PixelPasteSession {
-    let id = UUID()
-    let pixelRegion: NSBitmapImageRep
-    let image: NSImage
-    let initialRectangle: PixelRectangle
-
-    private let imageWidth: Int
-    private let imageHeight: Int
-    private(set) var offset = PixelOffset(x: 0, y: 0)
-
-    var destinationRectangle: PixelRectangle {
-        PixelRectangle(
-            x: initialRectangle.x + offset.x,
-            y: initialRectangle.y + offset.y,
-            width: initialRectangle.width,
-            height: initialRectangle.height
-        )
-    }
-
-    fileprivate init(pixelRegion: NSBitmapImageRep, imageWidth: Int, imageHeight: Int) {
-        self.pixelRegion = pixelRegion
-        self.imageWidth = imageWidth
-        self.imageHeight = imageHeight
-        initialRectangle = PixelRectangle(
-            x: (imageWidth - pixelRegion.pixelsWide) / 2,
-            y: (imageHeight - pixelRegion.pixelsHigh) / 2,
-            width: pixelRegion.pixelsWide,
-            height: pixelRegion.pixelsHigh
-        )
-        let image = NSImage(size: pixelRegion.size)
-        image.addRepresentation(pixelRegion)
-        self.image = image
-    }
-
-    /// Moves the paste preview while keeping all pasted pixels inside the image.
-    @discardableResult
-    func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
-        offset = PixelOffset(
-            x: min(max(x, -initialRectangle.x), imageWidth - initialRectangle.maxX),
-            y: min(max(y, -initialRectangle.y), imageHeight - initialRectangle.maxY)
-        )
-        return offset
-    }
-}
-
 /// A named raster layer that retains its pixels and pixel-edit history.
 @Observable
 final class EditableLayer: Identifiable {
@@ -181,11 +56,9 @@ fileprivate final class LayerEditingState {
     var savedStateToken: UUID
 
     var visibleStateToken: UUID {
-        guard let session = floatingPixelMove,
-              session.offset != PixelOffset(x: 0, y: 0) else {
-            return committedStateToken
-        }
-        return session.stateToken
+        if let move = floatingPixelMove, move.isTransformed { return move.stateToken }
+        if let paste = floatingPixelPaste, paste.isResized || paste.hasSavedDestination { return paste.stateToken }
+        return committedStateToken
     }
 
     init(
@@ -388,68 +261,51 @@ final class EditableImage {
     /// Returns the full layer composite with a floating move rendered at its active-layer position.
     /// The source layers are read only; the preview is assembled into a separate bitmap.
     func compositedBitmap(forPixelMovePreview session: PixelMoveSession) -> NSBitmapImageRep? {
-        guard session.destinationRectangle.x >= 0,
-              session.destinationRectangle.y >= 0,
-              session.destinationRectangle.maxX <= bitmap.pixelsWide,
-              session.destinationRectangle.maxY <= bitmap.pixelsHigh,
-              let preview = makeCompositeBitmap(
-                excludingActiveLayerRegion: session.sourceRectangle,
-                throughLayerIndex: nil,
-                inserting: session
-              ) else {
+        guard session.isTransformed else { return compositedBitmap() }
+        let destination = session.destinationRectangle
+        guard let layer = Self.makeBitmapCopy(from: bitmap),
+              clearPixelRegion(session.sourceRectangle, in: layer),
+              let pixels = scaledPixels(session.pixelRegion, to: destination),
+              Self.copyPixelRegion(from: pixels, to: layer, destinationX: destination.x, y: destination.y) else {
             return nil
         }
-        return preview
+        return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
     }
 
-    /// Returns the full layer composite with a floating paste rendered at its active-layer position.
-    /// The source layers are read only; the preview is assembled into a separate bitmap.
+    /// Composites a paste on a private copy of its own layer, below any upper layers.
     func compositedBitmap(forPixelPastePreview session: PixelPasteSession) -> NSBitmapImageRep? {
-        guard session.destinationRectangle.x >= 0,
-              session.destinationRectangle.y >= 0,
-              session.destinationRectangle.maxX <= bitmap.pixelsWide,
-              session.destinationRectangle.maxY <= bitmap.pixelsHigh,
-              let preview = makeCompositeBitmap(
-                excludingActiveLayerRegion: nil,
-                throughLayerIndex: nil,
-                insertingPaste: session
-              ) else {
-            return nil
-        }
-        return preview
+        guard let layer = Self.makeBitmapCopy(from: bitmap),
+              let pixels = pastePixels(for: session),
+              Self.copyPixelRegion(
+                from: pixels, to: layer,
+                destinationX: session.destinationRectangle.x, y: session.destinationRectangle.y
+              ) else { return nil }
+        return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
     }
 
-    /// Returns the canvas background with the active moving pixels removed from their source.
+    /// The canvas clips the active layer separately for every cutout, including translations.
     func nsImage(forPixelMovePreview session: PixelMoveSession) -> NSImage? {
-        if let cachedMoveBackground, cachedMoveBackground.sessionID == session.id {
-            return cachedMoveBackground.image
-        }
-        guard let bitmap = makeCompositeBitmap(
-            excludingActiveLayerRegion: session.sourceRectangle,
-            throughLayerIndex: activeLayerIndex
-        ) else {
-            return nil
-        }
-        let image = NSImage(size: bitmap.size)
-        image.addRepresentation(bitmap)
-        cachedMoveBackground = (session.id, image)
-        return image
+        previewBackground(for: session.id, throughLayerIndex: activeLayerIndex - 1)
     }
+
+    var activeLayerImage: NSImage { activeLayer.state.imageWrapper }
 
     /// Returns the composite through the active layer underneath a floating paste.
     func nsImage(forPixelPastePreview session: PixelPasteSession) -> NSImage? {
-        if let cachedMoveBackground, cachedMoveBackground.sessionID == session.id {
+        previewBackground(for: session.id, throughLayerIndex: activeLayerIndex)
+    }
+
+    private func previewBackground(for sessionID: UUID, throughLayerIndex: Int) -> NSImage? {
+        if let cachedMoveBackground, cachedMoveBackground.sessionID == sessionID {
             return cachedMoveBackground.image
         }
         guard let bitmap = makeCompositeBitmap(
             excludingActiveLayerRegion: nil,
-            throughLayerIndex: activeLayerIndex
-        ) else {
-            return nil
-        }
+            throughLayerIndex: throughLayerIndex
+        ) else { return nil }
         let image = NSImage(size: bitmap.size)
         image.addRepresentation(bitmap)
-        cachedMoveBackground = (session.id, image)
+        cachedMoveBackground = (sessionID, image)
         return image
     }
 
@@ -492,8 +348,7 @@ final class EditableImage {
     private func makeCompositeBitmap(
         excludingActiveLayerRegion excludedRegion: PixelRectangle?,
         throughLayerIndex: Int?,
-        inserting session: PixelMoveSession? = nil,
-        insertingPaste pasteSession: PixelPasteSession? = nil
+        previewLayer: NSBitmapImageRep? = nil
     ) -> NSBitmapImageRep? {
         guard let composite = makeTransparentCompositeBitmap(),
               Self.clearBitmap(composite) else {
@@ -503,34 +358,18 @@ final class EditableImage {
         for (index, layer) in layers.enumerated() where layer.isVisible {
             if let throughLayerIndex, index > throughLayerIndex { break }
             let skippedRectangle = index == activeLayerIndex ? excludedRegion : nil
-            guard Self.composite(layer.bitmap, over: composite, skipping: skippedRectangle) else {
+            let pixels = index == activeLayerIndex ? previewLayer ?? layer.bitmap : layer.bitmap
+            guard Self.composite(pixels, over: composite, skipping: skippedRectangle) else {
                 return nil
-            }
-            if index == activeLayerIndex, let session {
-                guard overlayPixelRegion(
-                    session.pixelRegion,
-                    at: session.destinationRectangle,
-                    over: composite
-                ) else {
-                    return nil
-                }
-            }
-            if index == activeLayerIndex, let pasteSession {
-                guard overlayPixelRegion(
-                    pasteSession.pixelRegion,
-                    at: pasteSession.destinationRectangle,
-                    over: composite
-                ) else {
-                    return nil
-                }
             }
         }
 
         composite.size = bitmap.size
-        if excludedRegion == nil, throughLayerIndex == nil, session == nil {
+        if excludedRegion == nil, throughLayerIndex == nil, previewLayer == nil {
             cachedCompositeBitmap = composite
+            return Self.makeBitmapCopy(from: composite)
         }
-        return Self.makeBitmapCopy(from: composite)
+        return composite
     }
 
     private func makeTransparentCompositeBitmap() -> NSBitmapImageRep? {
@@ -557,22 +396,6 @@ final class EditableImage {
         guard !overflow else { return false }
         data.update(repeating: 0, count: byteCount)
         return true
-    }
-
-    private func overlayPixelRegion(
-        _ source: NSBitmapImageRep,
-        at rectangle: PixelRectangle,
-        over destination: NSBitmapImageRep
-    ) -> Bool {
-        guard let result = makeSourceOverRegion(source, over: destination, at: rectangle) else {
-            return false
-        }
-        return Self.copyPixelRegion(
-            from: result,
-            to: destination,
-            destinationX: rectangle.x,
-            y: rectangle.y
-        )
     }
 
     private func markLayerStackChanged() {
@@ -1160,9 +983,8 @@ final class EditableImage {
             return nil
         }
         let session = PixelMoveSession(
-            sourceSelection: selection,
-            sourceRectangle: sourceRectangle,
             pixelRegion: pixelRegion,
+            initialRectangle: sourceRectangle,
             imageWidth: imageWidth,
             imageHeight: imageHeight
         )
@@ -1183,9 +1005,8 @@ final class EditableImage {
         }
 
         return PixelMoveSession(
-            sourceSelection: selection,
-            sourceRectangle: rectangle,
             pixelRegion: pixelRegion,
+            initialRectangle: rectangle,
             imageWidth: bitmap.pixelsWide,
             imageHeight: bitmap.pixelsHigh
         )
@@ -1265,27 +1086,13 @@ final class EditableImage {
             return false
         }
 
-        let compositedPixels: NSBitmapImageRep?
-        if Self.hasMatchingPackedLayout(session.pixelRegion, previousPixels),
-           Self.isFullyTransparent(previousPixels) {
-            // Source-over onto a transparent destination is the source itself. Keeping this
-            // exact bitmap avoids both AppKit compositing and another full-region copy.
-            compositedPixels = session.pixelRegion
-        } else {
-            compositedPixels = makeSourceOverRegion(
-                session.pixelRegion,
-                over: bitmap,
-                at: session.destinationRectangle
-            )
-        }
-
-        guard let compositedPixels,
+        guard let compositedPixels = pastePixels(for: session, previousPixels: previousPixels),
               copyPixelRegion(from: compositedPixels, toX: session.destinationRectangle.x, y: session.destinationRectangle.y) else {
             return false
         }
 
         let beforeStateToken = committedStateToken
-        let afterStateToken = UUID()
+        let afterStateToken = session.stateToken
         pixelMoveHistory.recordPaste(
             rectangle: session.destinationRectangle,
             pastedPixels: compositedPixels,
@@ -1323,9 +1130,8 @@ final class EditableImage {
             return true
         }
 
-        let offset = floatingPixelMove.offset
-        if offset != PixelOffset(x: 0, y: 0) {
-            guard commitPixelMove(floatingPixelMove, resultingStateToken: visibleStateToken) else {
+        if floatingPixelMove.isTransformed {
+            guard commitPixelMove(floatingPixelMove, resultingStateToken: floatingPixelMove.stateToken) else {
                 return false
             }
         }
@@ -1398,8 +1204,9 @@ final class EditableImage {
 
         switch entry {
         case let .move(move):
-            guard clearPixelRegion(move.sourceRectangle),
-                  copyPixelRegion(from: move.sourcePixels, toX: move.destinationRectangle.x, y: move.destinationRectangle.y) else {
+            guard let pixels = scaledPixels(move.sourcePixels, to: move.destinationRectangle),
+                  clearPixelRegion(move.sourceRectangle),
+                  copyPixelRegion(from: pixels, toX: move.destinationRectangle.x, y: move.destinationRectangle.y) else {
                 return false
             }
             committedStateToken = move.afterStateToken
@@ -1610,8 +1417,10 @@ final class EditableImage {
         for layer in layers {
             let state = layer.state
             if let session = state.floatingPixelMove,
-               session.offset != PixelOffset(x: 0, y: 0) {
-                state.savedStateToken = session.markCurrentPositionSaved()
+               session.isTransformed {
+                state.savedStateToken = session.markDestinationSaved()
+            } else if let paste = state.floatingPixelPaste {
+                state.savedStateToken = paste.markDestinationSaved()
             } else {
                 state.savedStateToken = state.committedStateToken
             }
@@ -1622,10 +1431,15 @@ final class EditableImage {
 
     /// Creates an independent bitmap snapshot for export without changing the editing state.
     func bitmapCopyForExport() -> NSBitmapImageRep? {
-        guard activeLayer.isVisible, let floatingPixelMove else {
-            return compositedBitmap()
+        if activeLayer.isVisible {
+            if let move = floatingPixelMove, move.isTransformed {
+                return compositedBitmap(forPixelMovePreview: move)
+            }
+            if let paste = floatingPixelPaste {
+                return compositedBitmap(forPixelPastePreview: paste)
+            }
         }
-        return compositedBitmap(forPixelMovePreview: floatingPixelMove)
+        return compositedBitmap()
     }
 
     private static func makeBitmapCopy(from sourceBitmap: NSBitmapImageRep) -> NSBitmapImageRep? {
@@ -2259,11 +2073,48 @@ final class EditableImage {
         }
     }
 
+    /// Samples the immutable snapshot once for commit, export or redo. Core Graphics
+    /// interpolates premultiplied colors so transparent edges retain their hue.
+    private func scaledPixels(_ source: NSBitmapImageRep, to rectangle: PixelRectangle) -> NSBitmapImageRep? {
+        guard source.pixelsWide != rectangle.width || source.pixelsHigh != rectangle.height else {
+            return source
+        }
+        guard let scaled = PixelResampler(source, to: rectangle)?.render() else { return nil }
+        if source.bitmapFormat == scaled.bitmapFormat { return scaled }
+        if source.bitmapFormat == [.alphaNonpremultiplied], source.samplesPerPixel == 4 {
+            return makeRGBARegion(from: scaled)
+        }
+
+        // Preserve channel order and alpha representation for other source formats.
+        guard let result = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: rectangle.width, pixelsHigh: rectangle.height,
+            bitsPerSample: source.bitsPerSample, samplesPerPixel: source.samplesPerPixel,
+            hasAlpha: true, isPlanar: source.isPlanar, colorSpaceName: source.colorSpaceName,
+            bitmapFormat: source.bitmapFormat, bytesPerRow: 0, bitsPerPixel: source.bitsPerPixel
+        ) else { return nil }
+        for y in 0..<rectangle.height {
+            for x in 0..<rectangle.width {
+                guard let color = scaled.colorAt(x: x, y: y) else { return nil }
+                result.setColor(color, atX: x, y: y)
+            }
+        }
+        return result
+    }
+
     private func makeSourceOverRegion(
         _ source: NSBitmapImageRep,
         over destination: NSBitmapImageRep,
         at rectangle: PixelRectangle
     ) -> NSBitmapImageRep? {
+        // Composite straight-alpha RGBA directly. Copying premultiplied context
+        // samples into this layout would darken translucent edges.
+        if destination.bitsPerSample == 8, destination.samplesPerPixel == 4,
+           destination.bitmapFormat == [.alphaNonpremultiplied], !destination.isPlanar,
+           destination.bitsPerPixel == 32 {
+            guard let result = makePixelRegion(from: destination, rectangle: rectangle),
+                  Self.composite(source, over: result) else { return nil }
+            return result
+        }
         guard let result = makeContextCompatiblePixelRegion(from: destination, rectangle: rectangle) else {
             return nil
         }
@@ -2415,22 +2266,22 @@ final class EditableImage {
         return initialResult
     }
 
-    /// Applies the current floating paste to an export bitmap without changing editor state.
-    func applyFloatingPixelPaste(to exportBitmap: NSBitmapImageRep) -> Bool {
-        guard activeLayer.isVisible, let session = floatingPixelPaste else { return true }
-        guard let result = makeSourceOverRegion(session.pixelRegion, over: exportBitmap, at: session.destinationRectangle) else {
-            return false
+    /// Composites once at the destination size, retaining the transparent-layer fast path.
+    private func pastePixels(
+        for session: PixelPasteSession,
+        previousPixels: NSBitmapImageRep? = nil
+    ) -> NSBitmapImageRep? {
+        guard let pixels = scaledPixels(session.pixelRegion, to: session.destinationRectangle) else { return nil }
+        if let previousPixels, Self.hasMatchingPackedLayout(pixels, previousPixels),
+           Self.isFullyTransparent(previousPixels) {
+            return pixels
         }
-        return Self.copyPixelRegion(
-            from: result,
-            to: exportBitmap,
-            destinationX: session.destinationRectangle.x,
-            y: session.destinationRectangle.y
-        )
+        return makeSourceOverRegion(pixels, over: bitmap, at: session.destinationRectangle)
     }
 
-    private func clearPixelRegion(_ rectangle: PixelRectangle) -> Bool {
-        if let clearedPackedRows = clearPackedPixelRows(in: rectangle) {
+    private func clearPixelRegion(_ rectangle: PixelRectangle, in target: NSBitmapImageRep? = nil) -> Bool {
+        let bitmap = target ?? self.bitmap
+        if let clearedPackedRows = clearPackedPixelRows(in: rectangle, bitmap: bitmap) {
             return clearedPackedRows
         }
 
@@ -2458,7 +2309,7 @@ final class EditableImage {
 
     /// Clears selected byte-aligned bitmap rows without making an AppKit pixel call per pixel.
     /// Returns nil for unsupported layouts so callers can use the color-aware fallback.
-    private func clearPackedPixelRows(in rectangle: PixelRectangle) -> Bool? {
+    private func clearPackedPixelRows(in rectangle: PixelRectangle, bitmap: NSBitmapImageRep) -> Bool? {
         guard !bitmap.isPlanar,
               bitmap.bitsPerPixel > 0,
               bitmap.bitsPerPixel.isMultiple(of: 8) else {
@@ -2617,7 +2468,7 @@ final class EditableImage {
         _ session: PixelMoveSession,
         resultingStateToken: UUID? = nil
     ) -> Bool {
-        guard session.offset != PixelOffset(x: 0, y: 0),
+        guard session.isTransformed,
               bitmap.hasAlpha else {
             return false
         }
@@ -2631,9 +2482,10 @@ final class EditableImage {
             return false
         }
 
+        guard let pixels = scaledPixels(session.pixelRegion, to: destination) else { return false }
         let previousDestinationPixels = makePixelRegion(from: bitmap, rectangle: destination)
         guard clearPixelRegion(source),
-              copyPixelRegion(from: session.pixelRegion, toX: destination.x, y: destination.y) else {
+              copyPixelRegion(from: pixels, toX: destination.x, y: destination.y) else {
             pixelMoveHistory.clear()
             return false
         }
@@ -2691,12 +2543,4 @@ final class EditableImage {
         layer.state.imageWrapper = image
     }
 
-    private var visibleStateToken: UUID {
-        guard let session = floatingPixelMove,
-              session.offset != PixelOffset(x: 0, y: 0) else {
-            return committedStateToken
-        }
-
-        return session.stateToken
-    }
 }
