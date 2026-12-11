@@ -1324,13 +1324,13 @@ final class EditableImage {
         return cropPixelRectangle(for: selection) != nil
     }
 
-    /// Replaces the editable bitmap with the selected pixel bounds and records the prior image for undo.
+    /// Commits any floating edit as a separate undo step, then crops every layer to the selected bounds.
     @discardableResult
     func crop(to selection: Selection) -> Bool {
         guard let rectangle = cropPixelRectangle(for: selection) else {
             return false
         }
-        guard commitFloatingPixelMove(), commitFloatingPixelPaste() else {
+        guard commitFloatingEditForActiveLayer() else {
             return false
         }
 

@@ -70,6 +70,73 @@ final class CropToSelectionTests: XCTestCase {
         XCTAssertEqual(pixelSnapshot(editableImage.bitmap), originalPixels)
     }
 
+    /// A transparent clipboard pixel reveals its destination even when crop commits the paste.
+    func testCropToFloatingPastePreservesCompositedPixelsAndSeparateUndoSteps() throws {
+        let image = try makeEditableImage(width: 6, height: 3)
+        image.bitmap.setColor(NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 0), atX: 1, y: 0)
+        let original = pixelSnapshot(image.bitmap)
+        let source = try makeSelection(x: 0, y: 0, width: 2, height: 1)
+        let copied = try XCTUnwrap(image.copyPixels(in: source))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(copied)))
+        let selection = try XCTUnwrap(image.selectionAfterHistoryAction)
+        assertOutline(selection, x: 2, y: 1, width: 2, height: 1)
+        XCTAssertTrue(image.canCrop(to: selection))
+
+        guard image.crop(to: selection) else {
+            return XCTFail("Crop should accept the active paste selection")
+        }
+        XCTAssertNil(image.floatingPixelPaste)
+        XCTAssertNil(image.selectionAfterHistoryAction)
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2, height: 1))
+        let cropped = [[original[0][0], original[1][3]]]
+        XCTAssertEqual(pixelSnapshot(image.bitmap), cropped)
+
+        XCTAssertTrue(image.undoPixelMove())
+        var pasted = original
+        pasted[1][2] = original[0][0]
+        XCTAssertEqual(pixelSnapshot(image.bitmap), pasted)
+        assertOutline(image.selectionAfterHistoryAction, x: 2, y: 1, width: 2, height: 1)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(pixelSnapshot(image.bitmap), original)
+        XCTAssertFalse(image.canUndoPixelMove)
+
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(pixelSnapshot(image.bitmap), pasted)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(pixelSnapshot(image.bitmap), cropped)
+        XCTAssertNil(image.selectionAfterHistoryAction)
+    }
+
+    /// The final paste rectangle sets the crop bounds for every layer.
+    func testCropToMovedAndResizedPasteUsesCurrentBoundsOnAllLayers() throws {
+        let image = try makeEditableImage(width: 6, height: 5)
+        let base = try XCTUnwrap(image.layers.first)
+        let original = pixelSnapshot(base.bitmap)
+        let overlay = image.addLayer(name: "Overlay")
+        overlay.bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let source = try makeSelection(x: 0, y: 0, width: 1, height: 1)
+        let copied = try XCTUnwrap(image.copyPixels(in: source))
+        let paste = try XCTUnwrap(image.beginPixelPaste(copied))
+        paste.setOffset(byX: 2, byY: 1)
+        paste.resize(
+            from: paste.destinationRectangle, corner: .bottomRight,
+            delta: PixelOffset(x: 1, y: 1), maintainAspectRatio: false
+        )
+        image.setFloatingPixelPaste(paste)
+        let selection = try XCTUnwrap(image.selectionAfterHistoryAction)
+        assertOutline(selection, x: 4, y: 3, width: 2, height: 2)
+
+        guard image.crop(to: selection) else {
+            return XCTFail("Crop should accept the transformed paste selection")
+        }
+        let red = [255, 0, 0, 255]
+        XCTAssertEqual(pixelSnapshot(overlay.bitmap), [[red, red], [red, red]])
+        XCTAssertEqual(pixelSnapshot(base.bitmap), [
+            [original[3][4], original[3][5]],
+            [original[4][4], original[4][5]]
+        ])
+    }
+
     /// Verifies an invalid crop leaves pixels, dimensions, revision, and history unchanged.
     func testInvalidEmptyAndOutOfBoundsCropsAreNoOps() throws {
         let editableImage = try makeEditableImage(width: 4, height: 3)

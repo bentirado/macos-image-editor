@@ -5,8 +5,8 @@ import XCTest
 @MainActor
 final class ClipboardPasteRegressionUITests: XCTestCase {
 
-    /// Verifies ⌘C then ⌘V creates a centered floating selection and activates Move Pixels.
-    func testCommandCPasteMovesOutlineToCenteredPreview() throws {
+    /// Verifies ⌘C then ⌘V creates a centered preview that can be cropped immediately.
+    func testCopyAndPasteCentersPreviewAndAllowsImmediateCrop() throws {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
@@ -75,6 +75,18 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
             "Paste should switch the active tool to Move Pixels"
         )
         XCTAssertEqual(selectButton.value as? String, "Not selected")
+
+        let crop = app.buttons["Crop to Selection"]
+        XCTAssertTrue(crop.isEnabled)
+        crop.click()
+        assertSelection("No selection", on: canvas)
+
+        // Drag from the canvas center into the margin. The selection stops at the new image edges.
+        selectButton.click()
+        dragImagePoint(128, 128, to: 192, 192, in: canvas, window: window)
+        let bounds = try selectionBounds(on: canvas)
+        XCTAssertEqual(bounds.x + bounds.width, sourceSelection.width)
+        XCTAssertEqual(bounds.y + bounds.height, sourceSelection.height)
     }
 
     private struct Fixture {
@@ -100,9 +112,10 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
             bitsPerPixel: 0
         ))
         bitmap.size = NSSize(width: 256, height: 256)
+        let clear = NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 0)
         for y in 0..<256 {
             for x in 0..<256 {
-                bitmap.setColor(.clear, atX: x, y: y)
+                bitmap.setColor(clear, atX: x, y: y)
             }
         }
         for y in 40..<70 {
