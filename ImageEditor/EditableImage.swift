@@ -877,10 +877,15 @@ final class EditableImage {
         CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
     }
 
-    /// Whether the currently visible pixels differ from the last successfully saved state.
+    /// Whether the tracked editing state differs from the last successfully saved state.
     var hasUnsavedChanges: Bool {
         layerStackStateToken != savedLayerStackStateToken
             || layers.contains { $0.state.visibleStateToken != $0.state.savedStateToken }
+    }
+
+    /// Discarding the document also loses pasted pixels that are still a preview.
+    var requiresSaveConfirmation: Bool {
+        hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
     }
 
     /// Whether the current state supports undo, including canceling a floating preview.
@@ -1386,7 +1391,7 @@ final class EditableImage {
         }
 
         editableBitmap.size = sourceBitmap.size
-        let layerName = document.sourceURL.deletingPathExtension().lastPathComponent
+        let layerName = document.sourceURL?.deletingPathExtension().lastPathComponent ?? "Background"
         self.undoMemoryLimitInBytes = max(0, undoMemoryLimitInBytes)
         layers = [EditableLayer(
             name: layerName,

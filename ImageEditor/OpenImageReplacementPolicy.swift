@@ -1,4 +1,4 @@
-/// Encodes whether an Open Image request may replace the current document.
+/// Determines whether Open or New may replace the current document.
 enum OpenImageReplacementPolicy {
     enum Choice: Equatable {
         case save

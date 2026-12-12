@@ -4,17 +4,28 @@ import SwiftUI
     @NSApplicationDelegateAdaptor(UnsavedChangesApplicationDelegate.self)
     private var appDelegate
 
+    init() {
+        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+    }
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        WindowGroup(id: "editor", for: UUID.self) { request in
+            ContentView(newCanvasRequest: request)
         }
+        .defaultLaunchBehavior(.presented)
         .commands {
+            NewCanvasCommands()
             PixelMoveCommands()
             CanvasToolCommands()
             ClipboardCommands()
             SaveCommands()
         }
     }
+}
+
+/// Asks the focused editor to present its canvas dimensions sheet.
+private struct NewCanvasActionKey: FocusedValueKey {
+    typealias Value = () -> Void
 }
 
 private struct EditableImageFocusedValueKey: FocusedValueKey {
@@ -45,6 +56,11 @@ struct ClipboardEditingActions {
 }
 
 extension FocusedValues {
+    var newCanvasAction: (() -> Void)? {
+        get { self[NewCanvasActionKey.self] }
+        set { self[NewCanvasActionKey.self] = newValue }
+    }
+
     var pixelMoveEditableImage: EditableImage? {
         get { self[EditableImageFocusedValueKey.self] }
         set { self[EditableImageFocusedValueKey.self] = newValue }
@@ -71,6 +87,28 @@ extension FocusedValues {
     }
 }
 
+/// Routes New to the active document and keeps a separate command for opening another window.
+private struct NewCanvasCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.newCanvasAction) private var newCanvas
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New…") {
+                if let newCanvas {
+                    newCanvas()
+                } else {
+                    openWindow(id: "editor", value: UUID())
+                }
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
+            Button("New Window") { openWindow(id: "editor") }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+    }
+}
+
 /// Adds native Edit menu commands for raster clipboard operations.
 private struct ClipboardCommands: Commands {
     @FocusedValue(\.clipboardEditingActions) private var actions
@@ -78,30 +116,33 @@ private struct ClipboardCommands: Commands {
     @FocusedValue(\.canvasToolBinding) private var canvasTool
 
     var body: some Commands {
-        CommandGroup(replacing: .pasteboard) {
-            Button("Cut") { _ = actions?.cut() }
-                .keyboardShortcut("x", modifiers: .command)
-                .disabled(actions?.canCut != true)
+        // Leave the standard text commands in place while the dimensions sheet is active.
+        if let actions {
+            CommandGroup(replacing: .pasteboard) {
+                Button("Cut") { _ = actions.cut() }
+                    .keyboardShortcut("x", modifiers: .command)
+                    .disabled(!actions.canCut)
 
-            Button("Copy") { _ = actions?.copy() }
-                .keyboardShortcut("c", modifiers: .command)
-                .disabled(actions?.canCopy != true)
+                Button("Copy") { _ = actions.copy() }
+                    .keyboardShortcut("c", modifiers: .command)
+                    .disabled(!actions.canCopy)
 
-            Button("Paste") {
-                guard let editableImage,
-                      editableImage.floatingPixelMove == nil,
-                      editableImage.floatingPixelPaste == nil,
-                      let clipboardBitmap = ImageClipboard.read(),
-                      let session = editableImage.beginPixelPaste(clipboardBitmap) else {
-                    return
+                Button("Paste") {
+                    guard let editableImage,
+                          editableImage.floatingPixelMove == nil,
+                          editableImage.floatingPixelPaste == nil,
+                          let clipboardBitmap = ImageClipboard.read(),
+                          let session = editableImage.beginPixelPaste(clipboardBitmap) else {
+                        return
+                    }
+                    editableImage.setFloatingPixelPaste(session)
+                    if editableImage.supportsPixelMovement {
+                        canvasTool?.wrappedValue = .movePixels
+                    }
                 }
-                editableImage.setFloatingPixelPaste(session)
-                if editableImage.supportsPixelMovement {
-                    canvasTool?.wrappedValue = .movePixels
-                }
+                    .keyboardShortcut("v", modifiers: .command)
+                    .disabled(editableImage == nil)
             }
-                .keyboardShortcut("v", modifiers: .command)
-                .disabled(editableImage == nil)
         }
     }
 }
@@ -111,18 +152,20 @@ private struct PixelMoveCommands: Commands {
     @FocusedValue(\.pixelMoveEditableImage) private var editableImage
 
     var body: some Commands {
-        CommandGroup(replacing: .undoRedo) {
-            Button("Undo") {
-                _ = editableImage?.undoPixelMove()
-            }
-            .keyboardShortcut("z", modifiers: .command)
-            .disabled(editableImage?.canUndoPixelMove != true)
+        if let editableImage {
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") {
+                    _ = editableImage.undoPixelMove()
+                }
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(!editableImage.canUndoPixelMove)
 
-            Button("Redo") {
-                _ = editableImage?.redoPixelMove()
+                Button("Redo") {
+                    _ = editableImage.redoPixelMove()
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!editableImage.canRedoPixelMove)
             }
-            .keyboardShortcut("z", modifiers: [.command, .shift])
-            .disabled(editableImage?.canRedoPixelMove != true)
         }
     }
 }

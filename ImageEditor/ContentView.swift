@@ -2,14 +2,17 @@ import SwiftUI
 import AppKit
 
 struct ContentView: View {
-    
+    @Binding var newCanvasRequest: UUID?
+    @State private var showsNewCanvasSheet = false
+    @State private var requestedDimensions: (width: Int, height: Int)?
+    @State private var pendingReplacement: (() -> Void)?
     @State private var documentController = ImageDocumentController()
     @State private var openedDocument: ImageDocument?
     @State private var editableImage: EditableImage?
     @State private var rememberedSaveDestination: URL?
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
-    @State private var saveError: String?
+    @State private var documentError: (title: String, message: String)?
     @State private var layerToRename: UUID?
     @State private var layerNameDraft = ""
     @State private var canvasViewport = CanvasViewport(
@@ -45,7 +48,7 @@ struct ContentView: View {
 
                 if let document = openedDocument {
                     Divider().frame(height: 18)
-                    Text(document.sourceURL.lastPathComponent)
+                    Text((document.sourceURL ?? rememberedSaveDestination)?.lastPathComponent ?? "Untitled")
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .foregroundStyle(.secondary)
@@ -115,20 +118,44 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 600)
+        .sheet(isPresented: $showsNewCanvasSheet, onDismiss: createRequestedCanvas) {
+            NewCanvasSheet { width, height in requestedDimensions = (width, height) }
+        }
         .alert(
-            "Unable to Save PNG",
+            "Save changes before replacing this image?",
             isPresented: Binding(
-                get: { saveError != nil },
+                get: { pendingReplacement != nil },
+                set: { if !$0 { pendingReplacement = nil } }
+            ),
+            presenting: pendingReplacement
+        ) { replace in
+            Button("Save") {
+                // Let the confirmation dismiss before a save panel or write error takes focus.
+                Task { @MainActor in
+                    if OpenImageReplacementPolicy.shouldReplace(
+                        hasUnsavedChanges: true, choice: .save, saveOutcome: savePNG()
+                    ) { replace() }
+                }
+            }
+            Button("Discard", role: .destructive) { replace() }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Your edits to this image have not been saved.")
+        }
+        .alert(
+            documentError?.title ?? "",
+            isPresented: Binding(
+                get: { documentError != nil },
                 set: { isPresented in
                     if !isPresented {
-                        saveError = nil
+                        documentError = nil
                     }
                 }
             )
         ) {
             Button("OK", role: .cancel) { }
         } message: {
-            Text(saveError ?? "The image could not be saved.")
+            Text(documentError?.message ?? "")
         }
         .alert(
             "Rename Layer",
@@ -150,13 +177,14 @@ struct ContentView: View {
         } message: {
             Text("Enter a name for this layer.")
         }
-        .focusedSceneValue(\.pixelMoveEditableImage, editableImage)
-        .focusedSceneValue(\.canvasToolBinding, $canvasTool)
+        .focusedSceneValue(\.newCanvasAction, { showsNewCanvasSheet = true })
+        .focusedSceneValue(\.pixelMoveEditableImage, showsNewCanvasSheet ? nil : editableImage)
+        .focusedSceneValue(\.canvasToolBinding, showsNewCanvasSheet ? nil : $canvasTool)
         .focusedSceneValue(\.saveAction, { savePNG() })
         .focusedSceneValue(\.saveAsAction, { savePNG(isSaveAs: true) })
         .focusedSceneValue(
             \.clipboardEditingActions,
-            ClipboardEditingActions(
+            showsNewCanvasSheet ? nil : ClipboardEditingActions(
                 copy: { copySelectionToClipboard() },
                 cut: { cutSelectionToClipboard() },
                 canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
@@ -164,13 +192,22 @@ struct ContentView: View {
             )
         )
         .task {
+            guard openedDocument == nil else { return }
 #if DEBUG
-            loadUITestFixtureIfRequested()
+            if let path = ProcessInfo.processInfo.environment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"], !path.isEmpty {
+                openImage(at: URL(fileURLWithPath: path))
+                return
+            }
 #endif
+            createBlankCanvas(width: ImageDocument.defaultWidth, height: ImageDocument.defaultHeight)
+            if newCanvasRequest != nil {
+                newCanvasRequest = nil
+                showsNewCanvasSheet = true
+            }
         }
         .background {
             UnsavedChangesExitGuard(
-                hasUnsavedChanges: { editableImage?.hasUnsavedChanges == true },
+                hasUnsavedChanges: { editableImage?.requiresSaveConfirmation == true },
                 requestWindowClose: { requestExit(.windowClose) },
                 requestApplicationQuit: { requestExit(.applicationQuit) }
             )
@@ -362,7 +399,8 @@ struct ContentView: View {
         let destination: URL
         switch action {
         case .presentSaveAs:
-            let baseName = openedDocument?.sourceURL.deletingPathExtension().lastPathComponent ?? "Untitled"
+            let nameURL = openedDocument?.sourceURL ?? rememberedSaveDestination
+            let baseName = nameURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
             guard let selectedURL = ImageFilePicker.choosePNGSaveURL(defaultName: "\(baseName).png") else {
                 return .cancelled
             }
@@ -372,7 +410,7 @@ struct ContentView: View {
         }
 
         guard let data = ImageExporter.pngData(from: editableImage) else {
-            saveError = "The current image state could not be encoded as PNG."
+            documentError = ("Unable to Save PNG", "The current image state could not be encoded as PNG.")
             return .failed
         }
 
@@ -391,7 +429,7 @@ struct ContentView: View {
                 outcome: .failed,
                 previousDestination: rememberedSaveDestination
             )
-            saveError = error.localizedDescription
+            documentError = ("Unable to Save PNG", error.localizedDescription)
             return .failed
         }
     }
@@ -415,13 +453,30 @@ struct ContentView: View {
         return editableImage.cutPixels(in: canvasSelection) != nil
     }
 
-    private func openImage() {
-        // Select the candidate first so canceling the picker never prompts or mutates state.
-        guard let url = ImageFilePicker.chooseImageURL(),
-              mayReplaceCurrentDocument() else {
+    /// Handles Create once the dimensions sheet has closed so replacement prompts can take focus.
+    private func createRequestedCanvas() {
+        guard let dimensions = requestedDimensions else { return }
+        requestedDimensions = nil
+        createBlankCanvas(width: dimensions.width, height: dimensions.height)
+    }
+
+    /// Prepares the complete editable document before requesting permission to replace the current one.
+    private func createBlankCanvas(width: Int, height: Int) {
+        guard let document = ImageDocument.blank(width: width, height: height),
+              let image = EditableImage(document: document) else {
+            documentError = ("Unable to Create Canvas", "The bitmap could not be created at this size.")
             return
         }
+        requestReplacement { install(document: document, editableImage: image) }
+    }
 
+    private func openImage() {
+        // Select the candidate first so canceling the picker never prompts or mutates state.
+        guard let url = ImageFilePicker.chooseImageURL() else { return }
+        requestReplacement { openImage(at: url) }
+    }
+
+    private func openImage(at url: URL) {
         do {
             let document = try ImageLoader.load(from: url)
             guard let newEditableImage = EditableImage(document: document) else {
@@ -450,65 +505,13 @@ struct ContentView: View {
         canvasViewport.fitToWindow()
     }
 
-#if DEBUG
-    /// Loads a deterministic image fixture supplied by UI automation in Debug builds.
-    private func loadUITestFixtureIfRequested() {
-        guard let path = ProcessInfo.processInfo.environment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"],
-              !path.isEmpty else {
-            return
-        }
-
-        do {
-            let document = try ImageLoader.load(from: URL(fileURLWithPath: path))
-            guard let newEditableImage = EditableImage(document: document) else {
-                print("UI test fixture could not be made editable")
-                return
-            }
-            install(document: document, editableImage: newEditableImage)
-        } catch {
-            print("Failed to load UI test fixture: \(error)")
-        }
-    }
-#endif
-
-    private func mayReplaceCurrentDocument() -> Bool {
-        let hasUnsavedChanges = editableImage?.hasUnsavedChanges == true
-        guard hasUnsavedChanges else {
-            return OpenImageReplacementPolicy.shouldReplace(
-                hasUnsavedChanges: false,
-                choice: nil
-            )
-        }
-
-        let alert = NSAlert()
-        alert.messageText = "Save changes before opening another image?"
-        alert.informativeText = "Your edits to this image have not been saved."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard")
-        alert.addButton(withTitle: "Cancel")
-
-        let choice: OpenImageReplacementPolicy.Choice
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            choice = .save
-        case .alertSecondButtonReturn:
-            choice = .discard
-        default:
-            choice = .cancel
-        }
-
-        let saveOutcome: OpenImageReplacementPolicy.SaveOutcome?
-        if choice == .save {
-            saveOutcome = savePNG()
+    /// Runs immediately for a clean document or retains the action while the user decides.
+    private func requestReplacement(_ replace: @escaping () -> Void) {
+        if editableImage?.requiresSaveConfirmation == true {
+            pendingReplacement = replace
         } else {
-            saveOutcome = nil
+            replace()
         }
-
-        return OpenImageReplacementPolicy.shouldReplace(
-            hasUnsavedChanges: true,
-            choice: choice,
-            saveOutcome: saveOutcome
-        )
     }
 
     private enum ExitRequest {
@@ -517,7 +520,7 @@ struct ContentView: View {
     }
 
     private func requestExit(_ exitRequest: ExitRequest) -> Bool {
-        let hasUnsavedChanges = editableImage?.hasUnsavedChanges == true
+        let hasUnsavedChanges = editableImage?.requiresSaveConfirmation == true
         guard hasUnsavedChanges else {
             switch exitRequest {
             case .windowClose:
