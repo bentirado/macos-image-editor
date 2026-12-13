@@ -631,7 +631,7 @@ final class LayerStackTests: XCTestCase {
         assertColor(upperColor, equals: upperLayer.bitmap.colorAt(x: 1, y: 0))
     }
 
-    /// A layer added after crop remains aligned when document-wide crop undo and redo run.
+    /// Undo removes a later layer before the crop; Redo restores the crop then its aligned layer.
     func testUndoAndRedoCropAfterAddingLayerPreservesLayerAlignment() throws {
         let editableImage = try makeEditableImage(width: 4, height: 3)
         let crop = Selection(
@@ -646,26 +646,24 @@ final class LayerStackTests: XCTestCase {
         addedLayer.bitmap.setColor(green, atX: 1, y: 0)
 
         XCTAssertTrue(editableImage.canUndoPixelMove)
-        XCTAssertTrue(editableImage.undoPixelMove())
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should remove the layer added after crop")
+        XCTAssertEqual(editableImage.layers.count, 1)
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertTrue(editableImage.undoPixelMove(), "The prior crop should undo next")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 4, height: 3))
-        XCTAssertEqual(addedLayer.bitmap.pixelsWide, 4)
-        XCTAssertEqual(addedLayer.bitmap.pixelsHigh, 3)
-        assertColor(green, equals: addedLayer.bitmap.colorAt(x: 2, y: 1))
-        XCTAssertEqual(
-            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
-            0,
-            accuracy: 0.01
-        )
 
         XCTAssertTrue(editableImage.canRedoPixelMove)
-        XCTAssertTrue(editableImage.redoPixelMove())
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the crop first")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the added layer last")
+        XCTAssertEqual(editableImage.layers.map(\.id).last, addedLayer.id)
         XCTAssertEqual(addedLayer.bitmap.pixelsWide, 2)
         XCTAssertEqual(addedLayer.bitmap.pixelsHigh, 2)
         assertColor(green, equals: addedLayer.bitmap.colorAt(x: 1, y: 0))
+        XCTAssertEqual(try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0, accuracy: 0.01)
     }
 
-    /// A layer added after multiple crops follows each shared undo and redo while remaining transparent outside its content.
+    /// Undo removes the added layer before earlier crops; Redo restores its aligned, transparent pixels.
     func testUndoAndRedoMultipleCropsAfterAddingLayerPreservesAlignmentAndTransparency() throws {
         let editableImage = try makeEditableImage(width: 8, height: 6)
         let firstCrop = Selection(
@@ -685,30 +683,22 @@ final class LayerStackTests: XCTestCase {
         let retainedColor = color(red: 0.2, green: 0.7, blue: 0.9)
         addedLayer.bitmap.setColor(retainedColor, atX: 1, y: 0)
 
-        XCTAssertTrue(editableImage.undoPixelMove(), "The most recent crop should undo first")
+        XCTAssertTrue(editableImage.undoPixelMove(), "The added layer should undo first")
+        XCTAssertEqual(editableImage.layers.count, 1)
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 3, height: 2))
+        XCTAssertTrue(editableImage.undoPixelMove(), "The most recent crop should undo next")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 6, height: 4))
-        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 3, y: 1))
-        XCTAssertEqual(
-            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
-            0,
-            accuracy: 0.01
-        )
 
         XCTAssertTrue(editableImage.canUndoPixelMove, "The earlier crop should remain undoable")
         XCTAssertTrue(editableImage.undoPixelMove(), "The first crop should undo after the second")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 8, height: 6))
-        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 4, y: 2))
-        XCTAssertEqual(
-            try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
-            0,
-            accuracy: 0.01
-        )
 
         XCTAssertTrue(editableImage.redoPixelMove(), "Redo should reapply the first crop")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 6, height: 4))
-        assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 3, y: 1))
         XCTAssertTrue(editableImage.redoPixelMove(), "Redo should then reapply the second crop")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 3, height: 2))
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the added layer last")
+        XCTAssertEqual(editableImage.layers.map(\.id).last, addedLayer.id)
         assertColor(retainedColor, equals: addedLayer.bitmap.colorAt(x: 1, y: 0))
         XCTAssertEqual(
             try XCTUnwrap(addedLayer.bitmap.colorAt(x: 2, y: 1)).alphaComponent,
@@ -717,7 +707,7 @@ final class LayerStackTests: XCTestCase {
         )
     }
 
-    /// Crop history is unavailable on a new layer until later edits on other layers are undone.
+    /// Undo removes a new layer before earlier pixel movement and crop, regardless of active layer.
     func testCropUndoAvailabilityFollowsPerLayerEditOrderAfterAddingLayer() throws {
         let editableImage = try makeEditableImage(width: 5, height: 2)
         let originalLayer = try XCTUnwrap(editableImage.layers.first)
@@ -742,17 +732,21 @@ final class LayerStackTests: XCTestCase {
         )
 
         let addedLayer = editableImage.addLayer(name: "After edit")
-        XCTAssertFalse(editableImage.canUndoPixelMove)
-        XCTAssertFalse(editableImage.undoPixelMove())
-
-        XCTAssertTrue(editableImage.setActiveLayer(id: originalLayer.id))
         XCTAssertTrue(editableImage.canUndoPixelMove)
+        XCTAssertTrue(editableImage.undoPixelMove(), "The new layer should undo first")
+        XCTAssertEqual(editableImage.layers.map(\.id), [originalLayer.id])
+        XCTAssertEqual(editableImage.activeLayerID, originalLayer.id)
         XCTAssertTrue(editableImage.undoPixelMove(), "The later move on the original layer should undo first")
         XCTAssertTrue(editableImage.canUndoPixelMove, "The document crop is now the next shared action")
         XCTAssertTrue(editableImage.undoPixelMove(), "The crop should undo after the later move")
         XCTAssertEqual(editableImage.pixelSize, CGSize(width: 5, height: 2))
-        XCTAssertEqual(addedLayer.bitmap.pixelsWide, 5)
-        XCTAssertEqual(addedLayer.bitmap.pixelsHigh, 2)
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the crop first")
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the moved pixels next")
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the added layer last")
+        XCTAssertEqual(editableImage.layers.map(\.id), [originalLayer.id, addedLayer.id])
+        XCTAssertEqual(editableImage.pixelSize, CGSize(width: 3, height: 2))
+        XCTAssertEqual(try XCTUnwrap(originalLayer.bitmap.colorAt(x: 1, y: 0)).redComponent,
+                       movedColor.redComponent, accuracy: 0.01)
         XCTAssertEqual(
             try XCTUnwrap(addedLayer.bitmap.colorAt(x: 0, y: 0)).alphaComponent,
             0,
@@ -772,6 +766,51 @@ final class LayerStackTests: XCTestCase {
         XCTAssertEqual(editableImage.activeLayerID, originalLayer.id)
         XCTAssertFalse(editableImage.deleteLayer(id: originalLayer.id))
         XCTAssertEqual(editableImage.layers.count, 1)
+    }
+
+    /// Undo restores a deleted layer before undoing its original addition; Redo reverses both steps.
+    func testDeletingNewLayerCanBeUndoneAndRedone() throws {
+        let editableImage = try makeEditableImage(width: 3, height: 1)
+        let layer = editableImage.addLayer(name: "Temporary")
+        XCTAssertTrue(editableImage.canUndoPixelMove)
+
+        XCTAssertTrue(editableImage.deleteLayer(id: layer.id))
+
+        XCTAssertEqual(editableImage.layers.count, 1)
+        XCTAssertTrue(editableImage.canUndoPixelMove)
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should restore the deleted layer")
+        XCTAssertEqual(editableImage.layers.map(\.id).last, layer.id)
+        XCTAssertTrue(editableImage.undoPixelMove(), "The next Undo should remove its original addition")
+        XCTAssertEqual(editableImage.layers.count, 1)
+        XCTAssertFalse(editableImage.canUndoPixelMove)
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should add the layer again")
+        XCTAssertEqual(editableImage.layers.map(\.id).last, layer.id)
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should delete it again")
+        XCTAssertEqual(editableImage.layers.count, 1)
+    }
+
+    /// Undo restores a deleted edited layer, then reaches its edit and earlier Background history.
+    func testUndoDeletedEditedLayerReachesEarlierBackgroundEdit() throws {
+        let editableImage = try makeEditableImage(width: 5, height: 1)
+        let background = try XCTUnwrap(editableImage.layers.first)
+        background.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        try commitOnePixelMove(editableImage, fromX: 0, byX: 1)
+        let temporary = editableImage.addLayer(name: "Temporary")
+        temporary.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 2, y: 0)
+        try commitOnePixelMove(editableImage, fromX: 2, byX: 1)
+        XCTAssertTrue(editableImage.deleteLayer(id: temporary.id))
+
+        XCTAssertTrue(editableImage.canUndoPixelMove)
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should restore the deleted edited layer")
+        XCTAssertEqual(editableImage.layers.map(\.id), [background.id, temporary.id])
+        assertColor(color(red: 0, green: 0, blue: 1), equals: temporary.bitmap.colorAt(x: 3, y: 0))
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should reverse the restored layer's edit")
+        assertColor(color(red: 0, green: 0, blue: 1), equals: temporary.bitmap.colorAt(x: 2, y: 0))
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should remove the layer addition")
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should reach the earlier Background edit")
+        XCTAssertEqual(editableImage.layers.map(\.id), [background.id])
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 0, y: 0))
+        XCTAssertEqual(try XCTUnwrap(background.bitmap.colorAt(x: 1, y: 0)).alphaComponent, 0, accuracy: 0.01)
     }
 
     private func makeEditableImage(

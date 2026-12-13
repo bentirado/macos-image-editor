@@ -51,6 +51,7 @@ private struct ClipboardEditingActionsFocusedValueKey: FocusedValueKey {
 struct ClipboardEditingActions {
     let copy: () -> Bool
     let cut: () -> Bool
+    let paste: () -> Void
     let canCopy: Bool
     let canCut: Bool
 }
@@ -113,7 +114,6 @@ private struct NewCanvasCommands: Commands {
 private struct ClipboardCommands: Commands {
     @FocusedValue(\.clipboardEditingActions) private var actions
     @FocusedValue(\.pixelMoveEditableImage) private var editableImage
-    @FocusedValue(\.canvasToolBinding) private var canvasTool
 
     var body: some Commands {
         // Leave the standard text commands in place while the dimensions sheet is active.
@@ -127,19 +127,7 @@ private struct ClipboardCommands: Commands {
                     .keyboardShortcut("c", modifiers: .command)
                     .disabled(!actions.canCopy)
 
-                Button("Paste") {
-                    guard let editableImage,
-                          editableImage.floatingPixelMove == nil,
-                          editableImage.floatingPixelPaste == nil,
-                          let clipboardBitmap = ImageClipboard.read(),
-                          let session = editableImage.beginPixelPaste(clipboardBitmap) else {
-                        return
-                    }
-                    editableImage.setFloatingPixelPaste(session)
-                    if editableImage.supportsPixelMovement {
-                        canvasTool?.wrappedValue = .movePixels
-                    }
-                }
+                Button("Paste", action: actions.paste)
                     .keyboardShortcut("v", modifiers: .command)
                     .disabled(editableImage == nil)
             }

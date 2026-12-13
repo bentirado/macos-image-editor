@@ -331,9 +331,14 @@ final class ImageCanvasView: NSView {
             guard let selection = selectionManager.selection else { return }
             // Hit-test in canvas points first, including handle halves in the letterbox.
             let corner = resizeCorner(at: canvasPoint, for: selection, using: geometry)
-            let start = corner == nil
-                ? geometry.imagePoint(fromCanvasPoint: canvasPoint)
-                : geometry.clampedImagePoint(fromCanvasPoint: canvasPoint)
+            let start: CGPoint?
+            if corner == nil {
+                start = geometry.imagePoint(fromCanvasPoint: canvasPoint)
+            } else if let paste = editableImage?.floatingPixelPaste, paste.visibleRectangle != paste.destinationRectangle {
+                start = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
+            } else {
+                start = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint)
+            }
             guard let imagePoint = start, corner != nil || selection.contains(imagePoint: imagePoint) else { return }
 
             let session: FloatingPixelSession?
@@ -413,7 +418,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        guard let imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint) else {
+        guard let imagePoint = dragImagePoint(canvasPoint, using: geometry) else {
             return
         }
 
@@ -443,7 +448,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        if let imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint) {
+        if let imagePoint = dragImagePoint(canvasPoint, using: geometry) {
             updateSelection(
                 to: imagePoint,
                 using: geometry,
@@ -461,6 +466,15 @@ final class ImageCanvasView: NSView {
         }
         dragOperation = nil
         needsDisplay = true
+    }
+
+    /// Oversized paste handles can start outside the image. Preserve their full pointer delta.
+    private func dragImagePoint(_ point: CGPoint, using geometry: ImageDisplayGeometry) -> CGPoint? {
+        if case let .transformPixels(_, original, _, _, session) = dragOperation, session is PixelPasteSession,
+           original.x < 0 || original.y < 0 || Double(original.maxX) > geometry.imageWidth || Double(original.maxY) > geometry.imageHeight {
+            return geometry.unboundedImagePoint(fromCanvasPoint: point)
+        }
+        return geometry.clampedImagePoint(fromCanvasPoint: point)
     }
 
     private func updateSelection(
@@ -522,7 +536,7 @@ final class ImageCanvasView: NSView {
                 )
             }
             let rectangle = session.destinationRectangle
-            if corner == nil {
+            if corner == nil && !(session is PixelPasteSession) {
                 selectionManager.moveSelection(
                     toX: outline.x + Double(rectangle.x - original.x),
                     y: outline.y + Double(rectangle.y - original.y),
@@ -566,6 +580,7 @@ final class ImageCanvasView: NSView {
     private func drawFloatingPixels(_ session: FloatingPixelSession, using geometry: ImageDisplayGeometry) {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height)).addClip()
         if session.isResized, session.resizedPreview == nil { NSGraphicsContext.current?.imageInterpolation = .high }
         let pixels = session.resizedPreview ?? session.image
         pixels.draw(

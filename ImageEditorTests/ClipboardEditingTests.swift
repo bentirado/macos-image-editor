@@ -272,17 +272,370 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertFalse(image.undoPixelMove())
     }
 
-    /// Paste larger than the document is rejected without mutation or history changes.
-    func testPasteLargerThanImageIsRejected() throws {
-        let image = try makeEditableImage(width: 2, height: 2)
-        let before = samples(image.bitmap)
-        let pasted = try makeBitmap(width: 3, height: 1, colors: Array(repeating: (1, 2, 3, 255), count: 3))
-
-        XCTAssertNil(image.beginPixelPaste(pasted))
-
-        XCTAssertEqual(samples(image.bitmap), before)
+    func testKeepCanvasCentersWiderOrTallerPasteAndSlidesToBothEdges() throws {
+        let image = try makeEditableImage(width: 4, height: 4)
+        for (width, height, centerX, centerY) in [(8, 2, -2, 1), (2, 8, 1, -2)] {
+            let source = try makeSolidBitmap(width: width, height: height, color: (10, 40, 90, 255))
+            let paste = try XCTUnwrap(image.beginPixelPaste(source))
+            XCTAssertEqual(paste.destinationRectangle, PixelRectangle(x: centerX, y: centerY, width: width, height: height))
+            paste.setOffset(byX: -99, byY: -99)
+            XCTAssertEqual(paste.destinationRectangle.x, width == 8 ? -4 : 0)
+            XCTAssertEqual(paste.destinationRectangle.y, height == 8 ? -4 : 0)
+            paste.setOffset(byX: 99, byY: 99)
+            XCTAssertEqual(paste.destinationRectangle.x, width == 8 ? 0 : 2)
+            XCTAssertEqual(paste.destinationRectangle.y, height == 8 ? 0 : 2)
+        }
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 4))
         XCTAssertFalse(image.hasUnsavedChanges)
         XCTAssertFalse(image.canUndoPixelMove)
+    }
+
+    /// Each pasted row and column has its own color so wrong clipping offsets are observable.
+    func testKeepCanvasExportsAndCommitsVisibleSourceRowsUnderUpperLayer() throws {
+        let image = try makeEditableImage(width: 2, height: 3)
+        let base = try XCTUnwrap(image.layers.first)
+        setPixel(base.bitmap, x: 0, color: (10, 200, 10, 255))
+        let upper = image.addLayer(name: "Foreground")
+        setPixel(upper.bitmap, x: 1, color: (10, 10, 200, 255))
+        XCTAssertTrue(image.setActiveLayer(id: base.id))
+        let original = samples(base.bitmap)
+        let source = try makeBitmap(width: 4, height: 5, colors: (0..<20).map { ($0 * 10, 30, 40, 255) })
+        setPixel(source, x: 0, y: 2, color: (0, 0, 0, 0))
+
+        let paste = try XCTUnwrap(image.beginPixelPaste(source))
+        image.setFloatingPixelPaste(paste)
+        XCTAssertEqual(paste.destinationRectangle, PixelRectangle(x: -1, y: -1, width: 4, height: 5))
+        let centered = try XCTUnwrap(image.bitmapCopyForExport())
+        assertSamplesEqual((130, 30, 40, 255), actual: try pixelSamples(centered, x: 0, y: 2))
+        paste.setOffset(byX: 1, byY: -1)
+        let preview = try XCTUnwrap(image.bitmapCopyForExport())
+        XCTAssertEqual(preview.pixelsWide, 2)
+        XCTAssertEqual(preview.pixelsHigh, 3)
+        assertSamplesEqual((10, 200, 10, 255), actual: try pixelSamples(preview, x: 0))
+        assertSamplesEqual((10, 10, 200, 255), actual: try pixelSamples(preview, x: 1))
+        assertSamplesEqual((170, 30, 40, 255), actual: try pixelSamples(preview, x: 1, y: 2))
+        XCTAssertEqual(samples(base.bitmap), original)
+
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+        assertSamplesEqual((90, 30, 40, 255), actual: try pixelSamples(base.bitmap, x: 1))
+        XCTAssertEqual(samples(try XCTUnwrap(image.bitmapCopyForExport())), samples(preview))
+        let committed = samples(base.bitmap)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(samples(base.bitmap), original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(samples(base.bitmap), committed)
+    }
+
+    /// Compare a clipped resize to the same transform performed entirely in view.
+    func testResizedOversizedPasteExportsTheVisiblePartOfTheFullTransform() throws {
+        let source = try makeBitmap(width: 6, height: 4, colors: (0..<24).map { ($0 * 10, 50, 20, 255) })
+        let reference = try makeEditableImage(width: 6, height: 4)
+        let image = try makeEditableImage(width: 2, height: 2)
+        for canvas in [reference, image] {
+            let paste = try XCTUnwrap(canvas.beginPixelPaste(source))
+            paste.resize(from: paste.initialRectangle, corner: .bottomRight,
+                         delta: PixelOffset(x: -2, y: -2), maintainAspectRatio: false)
+            canvas.setFloatingPixelPaste(paste)
+        }
+        let transform = try XCTUnwrap(reference.bitmapCopyForExport())
+        let visible = try XCTUnwrap(image.bitmapCopyForExport())
+        for x in 0..<2 {
+            XCTAssertEqual(try pixelSamples(visible, x: x), try pixelSamples(transform, x: x + 2, y: 1))
+            XCTAssertEqual(try pixelSamples(visible, x: x, y: 1)[3], 0)
+        }
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+        XCTAssertEqual(samples(image.bitmap), samples(visible))
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertTrue(samples(image.bitmap).allSatisfy { $0[3] == 0 })
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), samples(visible))
+    }
+
+    func testExpandCanvasPreservesEveryLayerAndUndoesAfterFloatingPasteIsCanceled() throws {
+        let image = try makeEditableImage(width: 2, height: 3)
+        let base = try XCTUnwrap(image.layers.first)
+        setPixel(base.bitmap, x: 0, y: 0, color: (180, 25, 55, 255))
+        let upper = image.addLayer(name: "Hidden overlay")
+        setPixel(upper.bitmap, x: 1, y: 2, color: (10, 30, 80, 128))
+        XCTAssertTrue(image.setLayerVisibility(id: upper.id, isVisible: false))
+        XCTAssertTrue(image.setActiveLayer(id: base.id))
+        image.markSaved()
+        let baseBefore = samples(base.bitmap)
+        let upperBefore = samples(upper.bitmap)
+        let source = try makeSolidBitmap(width: 6, height: 1, color: (5, 90, 15, 255))
+        let paste = try XCTUnwrap(image.beginPixelPaste(source, expandingCanvas: true))
+        image.setFloatingPixelPaste(paste)
+
+        XCTAssertEqual(paste.destinationRectangle, PixelRectangle(x: 0, y: 1, width: 6, height: 1))
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertNil(image.floatingPixelPaste)
+        XCTAssertEqual(image.pixelSize, CGSize(width: 6, height: 3))
+        XCTAssertTrue(image.hasUnsavedChanges)
+
+        func assertExpandedLayerPixels() throws {
+            XCTAssertEqual(image.layers.map(\.id), [base.id, upper.id])
+            XCTAssertEqual(image.activeLayerID, base.id)
+            XCTAssertFalse(upper.isVisible)
+            for (layer, original) in [(base, baseBefore), (upper, upperBefore)] {
+                let expanded = layer.bitmap
+                guard expanded.pixelsWide == 6, expanded.pixelsHigh == 3 else {
+                    XCTFail("Every layer must expand to 6 × 3")
+                    return
+                }
+                for y in 0..<3 {
+                    for x in 0..<6 {
+                        let pixel = try pixelSamples(expanded, x: x, y: y)
+                        if x < 2 {
+                            XCTAssertEqual(pixel, original[y * 2 + x])
+                        } else {
+                            XCTAssertEqual(pixel[3], 0)
+                        }
+                    }
+                }
+            }
+        }
+
+        try assertExpandedLayerPixels()
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2, height: 3))
+        XCTAssertEqual(samples(base.bitmap), baseBefore)
+        XCTAssertEqual(samples(upper.bitmap), upperBefore)
+        XCTAssertFalse(image.hasUnsavedChanges)
+        XCTAssertTrue(image.redoPixelMove())
+        try assertExpandedLayerPixels()
+    }
+
+    func testExpandHeightCentersPasteAndKeepsCommittedPasteSeparateInHistory() throws {
+        let image = try makeEditableImage(width: 4, height: 2)
+        setPixel(image.bitmap, x: 3, y: 0, color: (200, 60, 10, 255))
+        let source = try makeSolidBitmap(width: 2, height: 6, color: (4, 125, 15, 255))
+        let paste = try XCTUnwrap(image.beginPixelPaste(source, expandingCanvas: true))
+        image.setFloatingPixelPaste(paste)
+        XCTAssertEqual(paste.destinationRectangle, PixelRectangle(x: 1, y: 0, width: 2, height: 6))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+        let committed = samples(image.bitmap)
+        assertSamplesEqual((4, 125, 15, 255), actual: try pixelSamples(image.bitmap, x: 1, y: 5))
+
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 6))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 5)[3], 0)
+        assertSamplesEqual((200, 60, 10, 255), actual: try pixelSamples(image.bitmap, x: 3, y: 0))
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 2))
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), committed)
+    }
+
+    /// Adding a layer commits the floating paste; Undo removes the layer before earlier edits.
+    func testExpandedPasteCanBeUndoneAfterAddingAnotherLayer() throws {
+        let image = try makeEditableImage(width: 4, height: 3)
+        let background = image.activeLayerID
+        let screenshot = try makeSolidBitmap(width: 8, height: 6, color: (30, 70, 180, 255))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(screenshot, expandingCanvas: true)))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 8, height: 6))
+
+        let newLayer = image.addLayer(name: "Overlay")
+        XCTAssertEqual(image.activeLayerID, newLayer.id)
+        XCTAssertNotEqual(newLayer.id, background)
+        XCTAssertNil(image.floatingPixelPaste)
+        XCTAssertTrue(image.canUndoPixelMove, "Adding a layer must leave Undo enabled")
+        XCTAssertTrue(image.undoPixelMove(), "The first Undo should remove the newly added layer")
+        XCTAssertEqual(image.layers.count, 1)
+        XCTAssertEqual(image.activeLayerID, background)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 3)[3], 255)
+        XCTAssertTrue(image.undoPixelMove(), "The next Undo should remove the committed paste")
+        XCTAssertEqual(image.pixelSize, CGSize(width: 8, height: 6))
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 4, y: 3)[3], 0)
+        XCTAssertTrue(image.canUndoPixelMove)
+        XCTAssertTrue(image.undoPixelMove(), "The next Undo should restore the original canvas dimensions")
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 3))
+        XCTAssertEqual(image.layers.count, 1)
+        XCTAssertTrue(image.redoPixelMove(), "Redo should expand the canvas first")
+        XCTAssertEqual(image.pixelSize, CGSize(width: 8, height: 6))
+        XCTAssertTrue(image.redoPixelMove(), "Redo should restore the pasted pixels")
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 3)[3], 255)
+        XCTAssertTrue(image.redoPixelMove(), "Redo should restore the added layer last")
+        XCTAssertEqual(image.layers.count, 2)
+        XCTAssertEqual(image.activeLayerID, newLayer.id)
+    }
+
+    /// A screenshot-sized paste should keep its edits undoable when layer creation divides the history budget.
+    func testScreenshotSizedExpandedPasteRetainsUndoAfterAddingLayer() throws {
+        let image = try makeEditableImage(width: 800, height: 600)
+        let screenshot = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 3000, pixelsHigh: 2000,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        screenshot.size = NSSize(width: 1500, height: 1000)
+        let bytes = try XCTUnwrap(screenshot.bitmapData)
+        for x in 0..<3000 {
+            let channel = x * 4
+            bytes[channel] = x < 1500 ? 230 : 20
+            bytes[channel + 1] = 30
+            bytes[channel + 2] = x < 1500 ? 20 : 230
+            bytes[channel + 3] = 255
+        }
+        for y in 1..<2000 {
+            (bytes + y * screenshot.bytesPerRow).update(from: bytes, count: screenshot.bytesPerRow)
+        }
+
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(screenshot, expandingCanvas: true)))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 3000, height: 2000))
+        image.addLayer(name: "Overlay")
+        XCTAssertTrue(image.canUndoPixelMove, "Adding a layer should retain Undo for the committed screenshot")
+        XCTAssertLessThanOrEqual(image.retainedUndoMemoryInBytes, 64 * 1024 * 1024)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.layers.count, 1)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1500, y: 1000)[3], 255)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1500, y: 1000)[3], 0)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
+    }
+
+    /// Selecting an existing layer commits the paste without hiding the previous layer's history.
+    func testExpandedPasteCanBeUndoneAfterSwitchingToExistingLayer() throws {
+        let image = try makeEditableImage(width: 800, height: 600)
+        let backgroundID = image.activeLayerID
+        let overlay = image.addLayer(name: "Overlay")
+        XCTAssertTrue(image.setActiveLayer(id: backgroundID))
+        let screenshot = try makeSolidBitmap(width: 1200, height: 900, color: (35, 80, 210, 255))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(screenshot, expandingCanvas: true)))
+
+        XCTAssertTrue(image.setActiveLayer(id: overlay.id))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 1200, height: 900))
+        XCTAssertTrue(image.canUndoPixelMove, "Switching layers must retain Undo for the committed paste")
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1000, y: 700)[3], 0)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
+        XCTAssertEqual(image.layers.count, 2)
+    }
+
+    /// Separate large pastes should retain the newest edit and earlier canvas history within the document budget.
+    func testLargePastesOnTwoLayersUndoInEditOrder() throws {
+        let image = try makeEditableImage(width: 800, height: 600)
+        let screenshot = try makeScreenshotLikeBitmap(width: 3000, height: 2000)
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(screenshot, expandingCanvas: true)))
+        image.addLayer(name: "Layer 2")
+        let second = try makeSolidBitmap(width: 1300, height: 1000, color: (15, 160, 50, 255))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(second)))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        XCTAssertLessThanOrEqual(image.retainedUndoMemoryInBytes, 64 * 1024 * 1024)
+        XCTAssertTrue(image.canUndoPixelMove, "The latest large paste should remain undoable")
+        XCTAssertTrue(image.undoPixelMove(), "Undo should remove the Layer 2 paste first")
+        XCTAssertEqual(try pixelSamples(image.layers[1].bitmap, x: 1500, y: 1000)[3], 0)
+        XCTAssertTrue(image.undoPixelMove(), "The next Undo should remove Layer 2")
+        XCTAssertEqual(image.layers.count, 1)
+        XCTAssertTrue(image.undoPixelMove(), "The background paste should still be undoable")
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1500, y: 1000)[3], 0)
+        XCTAssertTrue(image.undoPixelMove(), "The expansion should still be undoable")
+        XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
+    }
+
+    /// Undo follows the latest edited layer, including each layer insertion in the chronology.
+    func testPastesAcrossThreeLayersUndoInChronologicalOrder() throws {
+        let image = try makeEditableImage(width: 4, height: 3)
+        let base = try makeSolidBitmap(width: 8, height: 6, color: (210, 20, 30, 255))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(base, expandingCanvas: true)))
+        image.addLayer(name: "Layer 2")
+        let middle = try makeSolidBitmap(width: 3, height: 2, color: (20, 190, 40, 255))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(middle)))
+        image.addLayer(name: "Layer 3")
+        let top = try makeSolidBitmap(width: 2, height: 2, color: (30, 50, 220, 255))
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(top)))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        XCTAssertTrue(image.undoPixelMove()) // top paste
+        XCTAssertEqual(try pixelSamples(image.layers[2].bitmap, x: 4, y: 3)[3], 0)
+        XCTAssertTrue(image.undoPixelMove()) // Layer 3 insertion
+        XCTAssertEqual(image.layers.count, 2)
+        XCTAssertTrue(image.undoPixelMove()) // middle paste
+        XCTAssertEqual(try pixelSamples(image.layers[1].bitmap, x: 4, y: 3)[3], 0)
+        XCTAssertTrue(image.undoPixelMove()) // Layer 2 insertion
+        XCTAssertEqual(image.layers.count, 1)
+        XCTAssertTrue(image.undoPixelMove()) // base paste
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 3)[3], 0)
+        XCTAssertTrue(image.undoPixelMove()) // expansion
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 3))
+    }
+
+    /// A 4K screenshot is larger than a naive two-bitmap Undo record but still needs one Undo step.
+    func testFourKScreenshotPasteRemainsUndoableWithinMemoryBudget() throws {
+        let image = try makeEditableImage(width: 800, height: 600)
+        let screenshot = try makeScreenshotLikeBitmap(width: 4096, height: 2160)
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(screenshot, expandingCanvas: true)))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        XCTAssertLessThanOrEqual(image.retainedUndoMemoryInBytes, 64 * 1024 * 1024)
+        XCTAssertTrue(image.canUndoPixelMove, "A committed 4K paste should be undoable")
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2048, y: 1080)[3], 0)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
+    }
+
+    /// Undo must never shrink an expanded canvas while leaving a committed, unrecorded paste behind.
+    func testPasteLargerThanUndoBudgetCannotBeClippedByExpansionUndo() throws {
+        let image = try makeEditableImage(width: 800, height: 600)
+        // This solid 4100 × 4100 bitmap is cheap to construct, but its RGBA paste snapshot alone
+        // exceeds the 64 MiB history budget, even when the prior transparent pixels compress well.
+        let screenshot = try makeScreenshotLikeBitmap(width: 4100, height: 4100)
+        image.setFloatingPixelPaste(try XCTUnwrap(image.beginPixelPaste(screenshot, expandingCanvas: true)))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4100, height: 4100))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        if image.canUndoPixelMove {
+            XCTAssertTrue(image.undoPixelMove())
+            XCTAssertEqual(image.pixelSize, CGSize(width: 4100, height: 4100),
+                           "Undo must remove or reject the over-budget paste before it shrinks the canvas")
+            XCTAssertEqual(try pixelSamples(image.bitmap, x: 2050, y: 2050)[3], 0,
+                           "The paste pixels must be restored to transparency before expansion can undo")
+        } else {
+            XCTAssertFalse(image.canUndoPixelMove,
+                           "An unrecordable paste must not leave a dependent expansion Undo action")
+        }
+        XCTAssertLessThanOrEqual(image.retainedUndoMemoryInBytes, 64 * 1024 * 1024)
+    }
+
+    /// Each strip is small. Their combined 8193 × 8193 bounding box exceeds the blank-canvas limit.
+    func testOversizedExpansionFailurePreservesPixelsSelectionAndRedo() throws {
+        let image = try makeEditableImage(width: 8193, height: 1)
+        setPixel(image.bitmap, x: 4, color: (65, 30, 240, 255))
+        _ = try XCTUnwrap(image.cutPixels(in: selection(x: 4, width: 1)))
+        XCTAssertTrue(image.undoPixelMove())
+        let before = samples(image.bitmap)
+        let selectionVersion = image.selectionRestoreVersion
+        let revision = image.revision
+        let source = try makeSolidBitmap(width: 1, height: 8193, color: (90, 10, 25, 255))
+
+        XCTAssertNil(image.beginPixelPaste(source, expandingCanvas: true))
+
+        XCTAssertEqual(image.pixelSize, CGSize(width: 8193, height: 1))
+        XCTAssertEqual(samples(image.bitmap), before)
+        XCTAssertNil(image.floatingPixelPaste)
+        XCTAssertEqual(image.selectionRestoreVersion, selectionVersion)
+        XCTAssertEqual(image.revision, revision)
+        XCTAssertFalse(image.hasUnsavedChanges)
+        XCTAssertFalse(image.canUndoPixelMove)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4)[3], 0)
+    }
+
+    func testExistingFloatingEditPreventsAnotherPaste() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        let first = try makeSolidBitmap(width: 1, height: 1, color: (80, 20, 50, 255))
+        let floating = try XCTUnwrap(image.beginPixelPaste(first))
+        image.setFloatingPixelPaste(floating)
+        let larger = try makeSolidBitmap(width: 8, height: 6, color: (10, 20, 30, 255))
+        XCTAssertNil(image.beginPixelPaste(larger))
+        XCTAssertNil(image.beginPixelPaste(larger, expandingCanvas: true))
+        XCTAssertTrue(image.floatingPixelPaste === floating)
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2, height: 2))
     }
 
     /// Cut and paste participate in the same chronology as an earlier committed pixel move.
@@ -409,6 +762,29 @@ final class ClipboardEditingTests: XCTestCase {
                     bitmap.setPixel(baseAddress, atX: x, y: y)
                 }
             }
+        }
+        return bitmap
+    }
+
+    /// Fills one row and copies it to avoid per-pixel AppKit calls for screenshot-sized fixtures.
+    private func makeScreenshotLikeBitmap(width: Int, height: Int) throws -> NSBitmapImageRep {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        bitmap.size = NSSize(width: width / 2, height: height / 2)
+        let bytes = try XCTUnwrap(bitmap.bitmapData)
+        for x in 0..<width {
+            let channel = x * 4
+            bytes[channel] = x < width / 2 ? 230 : 20
+            bytes[channel + 1] = 30
+            bytes[channel + 2] = x < width / 2 ? 20 : 230
+            bytes[channel + 3] = 255
+        }
+        for y in 1..<height {
+            (bytes + y * bitmap.bytesPerRow).update(from: bytes, count: bitmap.bytesPerRow)
         }
         return bitmap
     }

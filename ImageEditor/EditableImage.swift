@@ -79,11 +79,22 @@ fileprivate final class LayerEditingState {
 /// Owns an editable bottom-to-top raster layer stack and pixel operations on its active layer.
 @Observable
 final class EditableImage {
+    private enum DocumentHistoryAction {
+        case layerAddition(layer: EditableLayer, index: Int, previousActiveID: UUID,
+                           beforeStackToken: UUID, afterStackToken: UUID)
+        case layerDeletion(layer: EditableLayer, index: Int, previousActiveID: UUID,
+                           afterActiveID: UUID, beforeStackToken: UUID, afterStackToken: UUID)
+        case layerEdit(UUID)
+        case canvasEdit(UUID)
+    }
+
     private(set) var layers: [EditableLayer]
     private var activeLayerIndex: Int
     private var layerStackStateToken: UUID
     private var savedLayerStackStateToken: UUID
     private let undoMemoryLimitInBytes: Int
+    private var documentUndo: [DocumentHistoryAction] = []
+    private var documentRedo: [DocumentHistoryAction] = []
     private var cachedCompositeBitmap: NSBitmapImageRep?
     private var cachedCompositeImage: NSImage?
     private var cachedMoveBackground: (sessionID: UUID, image: NSImage)?
@@ -140,7 +151,24 @@ final class EditableImage {
 
     /// Total bitmap memory retained by undo and redo records across all layers.
     var retainedUndoMemoryInBytes: Int {
-        layers.reduce(0) { $0 + $1.state.pixelMoveHistory.retainedMemoryInBytes }
+        let attached = layers.reduce(0) { $0 + $1.state.pixelMoveHistory.retainedMemoryInBytes }
+        let detached = detachedHistoryLayers().reduce(0) { $0 + $1.state.pixelMoveHistory.retainedMemoryInBytes }
+        return attached + detached
+    }
+
+    /// Layer actions retain removed layers so their earlier edits can still be undone.
+    private func detachedHistoryLayers() -> [EditableLayer] {
+        var retained: [UUID: EditableLayer] = [:]
+        for action in documentUndo + documentRedo {
+            let layer: EditableLayer
+            switch action {
+            case let .layerAddition(added, _, _, _, _): layer = added
+            case let .layerDeletion(deleted, _, _, _, _, _): layer = deleted
+            case .layerEdit, .canvasEdit: continue
+            }
+            if !layers.contains(where: { $0.id == layer.id }) { retained[layer.id] = layer }
+        }
+        return Array(retained.values)
     }
 
     /// Whether the active layer and any floating preview should be visible.
@@ -167,14 +195,23 @@ final class EditableImage {
             name: normalizedName.isEmpty ? "Layer \(layers.count + 1)" : normalizedName,
             bitmap: transparentBitmap
         )
-        recordCurrentCropForNewLayer(layer)
+        recordCanvasHistoryForNewLayer(layer)
         let insertionIndex = activeLayerIndex + 1
+        let previousActiveID = activeLayer.id
+        let beforeStackToken = layerStackStateToken
+        let afterStackToken = UUID()
         layers.insert(layer, at: insertionIndex)
         activeLayerIndex = insertionIndex
         rebalanceUndoMemoryLimits()
+        recordDocumentAction(.layerAddition(layer: layer, index: insertionIndex,
+                                            previousActiveID: previousActiveID,
+                                            beforeStackToken: beforeStackToken,
+                                            afterStackToken: afterStackToken))
         prepareSelectionRestoreAfterLayerSwitch()
         publishSelectionClear()
-        markLayerStackChanged()
+        layerStackStateToken = afterStackToken
+        invalidateCompositeCache()
+        revision += 1
         return layer
     }
 
@@ -185,6 +222,10 @@ final class EditableImage {
               let index = layers.firstIndex(where: { $0.id == id }) else {
             return false
         }
+        let removed = layers[index]
+        let previousActiveID = activeLayer.id
+        let beforeStackToken = layerStackStateToken
+        let afterStackToken = UUID()
         let isDeletingActiveLayer = index == activeLayerIndex
         if isDeletingActiveLayer {
             layers[index].state.floatingPixelMove = nil
@@ -199,7 +240,14 @@ final class EditableImage {
             publishSelectionClear()
         }
         rebalanceUndoMemoryLimits()
-        markLayerStackChanged()
+        recordDocumentAction(.layerDeletion(layer: removed, index: index,
+                                            previousActiveID: previousActiveID,
+                                            afterActiveID: activeLayer.id,
+                                            beforeStackToken: beforeStackToken,
+                                            afterStackToken: afterStackToken))
+        layerStackStateToken = afterStackToken
+        invalidateCompositeCache()
+        revision += 1
         return true
     }
 
@@ -278,7 +326,7 @@ final class EditableImage {
               let pixels = pastePixels(for: session),
               Self.copyPixelRegion(
                 from: pixels, to: layer,
-                destinationX: session.destinationRectangle.x, y: session.destinationRectangle.y
+                destinationX: session.visibleRectangle.x, y: session.visibleRectangle.y
               ) else { return nil }
         return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
     }
@@ -404,6 +452,38 @@ final class EditableImage {
         revision += 1
     }
 
+    /// Keeps the order of edits across layers while their pixel snapshots stay in layer histories.
+    private func recordDocumentAction(_ action: DocumentHistoryAction) {
+        documentRedo.removeAll(keepingCapacity: true)
+        for layer in layers + detachedHistoryLayers() { layer.state.pixelMoveHistory.clearRedo() }
+        documentUndo.append(action)
+        trimDocumentHistoryToBudget()
+    }
+
+    /// A partially applied edit cannot safely use any older cross-layer rollback data.
+    private func clearDocumentHistory() {
+        for layer in layers + detachedHistoryLayers() { layer.state.pixelMoveHistory.clear() }
+        documentUndo.removeAll(keepingCapacity: true)
+        documentRedo.removeAll(keepingCapacity: true)
+    }
+
+    private func trimDocumentHistoryToBudget() {
+        while retainedUndoMemoryInBytes > undoMemoryLimitInBytes, !documentUndo.isEmpty {
+            let oldest = documentUndo.removeFirst()
+            switch oldest {
+            case .layerAddition, .layerDeletion:
+                break
+            case let .layerEdit(layerID):
+                let layer = (layers + detachedHistoryLayers()).first(where: { $0.id == layerID })
+                _ = layer?.state.pixelMoveHistory.discardOldestUndo()
+            case .canvasEdit:
+                for layer in layers + detachedHistoryLayers() {
+                    _ = layer.state.pixelMoveHistory.discardOldestUndo()
+                }
+            }
+        }
+    }
+
     private func prepareSelectionRestoreAfterLayerSwitch() {
         let latestVersion = layers.map(\.state.selectionRestoreVersion).max() ?? 0
         activeLayer.state.selectionRestoreVersion = latestVersion
@@ -417,22 +497,25 @@ final class EditableImage {
         cachedMoveForeground = nil
     }
 
-    /// Gives a layer added after a crop a matching document-wide undo record.
-    private func recordCurrentCropForNewLayer(_ layer: EditableLayer) {
-        let retainedCrops = layers
-            .map { $0.state.pixelMoveHistory.undoableCropRecords }
+    /// A new transparent layer participates in earlier changes to document dimensions.
+    private func recordCanvasHistoryForNewLayer(_ layer: EditableLayer) {
+        let canvasEdits = layers.map { $0.state.pixelMoveHistory.undoableCanvasEdits }
             .max(by: { $0.count < $1.count }) ?? []
-        guard !retainedCrops.isEmpty else {
-            return
-        }
-
-        let stateToken = layer.state.committedStateToken
-        for cropRecord in retainedCrops {
-            layer.state.pixelMoveHistory.recordReconstructedCrop(
-                canvasGeometry: cropRecord.canvasGeometry,
-                cropRectangle: cropRecord.cropRectangle,
-                stateToken: stateToken
-            )
+        let history = layer.state.pixelMoveHistory
+        let token = layer.state.committedStateToken
+        for edit in canvasEdits {
+            switch edit {
+            case let .crop(crop):
+                history.recordReconstructedCrop(canvasGeometry: crop.canvasGeometry, cropRectangle: crop.cropRectangle,
+                                                stateToken: token)
+            case let .expansion(expansion):
+                history.recordExpansion(CanvasExpansionRecord(
+                    id: expansion.id, original: expansion.original, expandedWidth: expansion.expandedWidth,
+                    expandedHeight: expansion.expandedHeight, originalOpaqueBitmap: nil,
+                    beforeStateToken: token, afterStateToken: token
+                ))
+            default: break
+            }
         }
     }
 
@@ -894,27 +977,13 @@ final class EditableImage {
         if floatingPixelMove != nil || floatingPixelPaste != nil {
             return true
         }
-        guard let nextUndo = pixelMoveHistory.nextUndo else {
-            return false
-        }
-        if case let .crop(crop) = nextUndo {
-            return canUndoDocumentCrop(crop)
-        }
-        return true
+        return !documentUndo.isEmpty
     }
 
     /// Whether a committed pixel move can be redone in the current state.
     var canRedoPixelMove: Bool {
         _ = revision
-        guard floatingPixelMove == nil,
-              floatingPixelPaste == nil,
-              let nextRedo = pixelMoveHistory.nextRedo else {
-            return false
-        }
-        if case let .crop(crop) = nextRedo {
-            return canRedoDocumentCrop(crop)
-        }
-        return true
+        return floatingPixelMove == nil && floatingPixelPaste == nil && !documentRedo.isEmpty
     }
 
     private func canUndoDocumentCrop(_ crop: PixelCropUndoRecord) -> Bool {
@@ -1050,6 +1119,7 @@ final class EditableImage {
             beforeStateToken: beforeStateToken,
             afterStateToken: afterStateToken
         )
+        if case .cut? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
         committedStateToken = afterStateToken
         publishSelectionRestore(for: rectangle)
         refreshImageWrapper()
@@ -1057,13 +1127,16 @@ final class EditableImage {
         return pixels
     }
 
-    /// Captures a raster image for a centered floating paste preview if it fits the canvas.
-    func beginPixelPaste(_ source: NSBitmapImageRep) -> PixelPasteSession? {
+    /// Captures the complete clipboard image. Optionally grows every layer before centering the paste.
+    func beginPixelPaste(_ source: NSBitmapImageRep, expandingCanvas: Bool = false) -> PixelPasteSession? {
         guard floatingPixelMove == nil, floatingPixelPaste == nil,
-              source.pixelsWide > 0, source.pixelsHigh > 0,
-              source.pixelsWide <= bitmap.pixelsWide,
-              source.pixelsHigh <= bitmap.pixelsHigh,
-              let region = makeRGBARegion(from: source) else {
+              source.pixelsWide > 0, source.pixelsHigh > 0 else { return nil }
+        let width = max(bitmap.pixelsWide, source.pixelsWide)
+        let height = max(bitmap.pixelsHigh, source.pixelsHigh)
+        let grow = expandingCanvas && (width > bitmap.pixelsWide || height > bitmap.pixelsHigh)
+        guard !grow || ImageDocument.canCreateBlank(width: width, height: height),
+              let region = makeRGBARegion(from: source),
+              !grow || expandCanvas(width: width, height: height) else {
             return nil
         }
         return PixelPasteSession(
@@ -1086,28 +1159,31 @@ final class EditableImage {
     @discardableResult
     func commitFloatingPixelPaste() -> Bool {
         guard let session = floatingPixelPaste else { return true }
+        let visible = session.visibleRectangle
         guard ensureAlphaChannel(),
-              let previousPixels = makePixelRegion(from: bitmap, rectangle: session.destinationRectangle) else {
+              let previousPixels = makePixelRegion(from: bitmap, rectangle: visible) else {
             return false
         }
 
         guard let compositedPixels = pastePixels(for: session, previousPixels: previousPixels),
-              copyPixelRegion(from: compositedPixels, toX: session.destinationRectangle.x, y: session.destinationRectangle.y) else {
+              copyPixelRegion(from: compositedPixels, toX: visible.x, y: visible.y) else {
             return false
         }
 
         let beforeStateToken = committedStateToken
         let afterStateToken = session.stateToken
         pixelMoveHistory.recordPaste(
-            rectangle: session.destinationRectangle,
+            rectangle: visible,
             pastedPixels: compositedPixels,
             previousDestinationPixels: previousPixels,
             beforeStateToken: beforeStateToken,
-            afterStateToken: afterStateToken
+            afterStateToken: afterStateToken,
+            compressionThresholdInBytes: undoMemoryLimitInBytes
         )
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
         committedStateToken = afterStateToken
         floatingPixelPaste = nil
-        publishSelectionRestore(for: session.destinationRectangle)
+        publishSelectionRestore(for: visible)
         refreshImageWrapper()
         revision += 1
         return true
@@ -1163,13 +1239,57 @@ final class EditableImage {
             return true
         }
 
-        guard let entry = pixelMoveHistory.nextUndo else {
-            return false
+        guard let action = documentUndo.last else { return false }
+        let succeeded: Bool
+        switch action {
+        case let .layerAddition(layer, _, previousActiveID, beforeStackToken, _):
+            guard let index = layers.firstIndex(where: { $0.id == layer.id }),
+                  let previousIndex = layers.firstIndex(where: { $0.id == previousActiveID }) else { return false }
+            layers.remove(at: index)
+            activeLayerIndex = index < previousIndex ? previousIndex - 1 : previousIndex
+            layerStackStateToken = beforeStackToken
+            prepareSelectionRestoreAfterLayerSwitch()
+            publishSelectionClear()
+            invalidateCompositeCache()
+            rebalanceUndoMemoryLimits()
+            revision += 1
+            succeeded = true
+        case let .layerDeletion(layer, index, previousActiveID, _, beforeStackToken, _):
+            guard index >= 0, index <= layers.count,
+                  !layers.contains(where: { $0.id == layer.id }) else { return false }
+            layers.insert(layer, at: index)
+            guard let restoredIndex = layers.firstIndex(where: { $0.id == previousActiveID }) else { return false }
+            activeLayerIndex = restoredIndex
+            layerStackStateToken = beforeStackToken
+            prepareSelectionRestoreAfterLayerSwitch()
+            publishSelectionClear()
+            invalidateCompositeCache()
+            rebalanceUndoMemoryLimits()
+            revision += 1
+            succeeded = true
+        case let .layerEdit(layerID), let .canvasEdit(layerID):
+            guard selectHistoryLayer(id: layerID) else { return false }
+            succeeded = undoCurrentHistoryEntry()
         }
-        if case let .crop(crop) = entry {
-            return undoDocumentCrop(using: crop)
-        }
+        guard succeeded else { return false }
+        documentUndo.removeLast()
+        documentRedo.append(action)
+        return true
+    }
 
+    /// Changes the editing target without committing or recording a new edit.
+    private func selectHistoryLayer(id: UUID) -> Bool {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
+        if index != activeLayerIndex {
+            activeLayerIndex = index
+            prepareSelectionRestoreAfterLayerSwitch()
+            publishSelectionClear()
+        }
+        return true
+    }
+
+    private func undoCurrentHistoryEntry() -> Bool {
+        guard let entry = pixelMoveHistory.nextUndo else { return false }
         switch entry {
         case let .move(move):
             guard let previousDestinationPixels = move.previousDestinationPixels,
@@ -1179,14 +1299,15 @@ final class EditableImage {
             }
             committedStateToken = move.beforeStateToken
             publishSelectionRestore(for: move.sourceRectangle)
-        case .crop:
-            return false
+        case let .crop(crop): return undoDocumentCrop(using: crop)
+        case let .expansion(record): return restoreExpansion(record, undo: true)
         case let .cut(cut):
             guard copyPixelRegion(from: cut.pixels, toX: cut.rectangle.x, y: cut.rectangle.y) else { return false }
             committedStateToken = cut.beforeStateToken
             publishSelectionRestore(for: cut.rectangle)
         case let .paste(paste):
-            guard copyPixelRegion(from: paste.previousDestinationPixels, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
+            guard let previous = paste.pixelsBeforePaste(),
+                  copyPixelRegion(from: previous, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
             committedStateToken = paste.beforeStateToken
             publishSelectionRestore(for: paste.rectangle)
         }
@@ -1200,13 +1321,46 @@ final class EditableImage {
     /// Redoes the latest undone pixel move unless a floating preview is active.
     @discardableResult
     func redoPixelMove() -> Bool {
-        guard floatingPixelMove == nil, floatingPixelPaste == nil, let entry = pixelMoveHistory.nextRedo else {
-            return false
+        guard floatingPixelMove == nil, floatingPixelPaste == nil,
+              let action = documentRedo.last else { return false }
+        let succeeded: Bool
+        switch action {
+        case let .layerAddition(layer, index, _, _, afterStackToken):
+            guard layers.indices.contains(index - 1),
+                  !layers.contains(where: { $0.id == layer.id }) else { return false }
+            layers.insert(layer, at: index)
+            activeLayerIndex = index
+            layerStackStateToken = afterStackToken
+            prepareSelectionRestoreAfterLayerSwitch()
+            publishSelectionClear()
+            invalidateCompositeCache()
+            rebalanceUndoMemoryLimits()
+            revision += 1
+            succeeded = true
+        case let .layerDeletion(layer, _, _, afterActiveID, _, afterStackToken):
+            guard let index = layers.firstIndex(where: { $0.id == layer.id }),
+                  let nextActiveIndex = layers.firstIndex(where: { $0.id == afterActiveID }) else { return false }
+            layers.remove(at: index)
+            activeLayerIndex = index < nextActiveIndex ? nextActiveIndex - 1 : nextActiveIndex
+            layerStackStateToken = afterStackToken
+            prepareSelectionRestoreAfterLayerSwitch()
+            publishSelectionClear()
+            invalidateCompositeCache()
+            rebalanceUndoMemoryLimits()
+            revision += 1
+            succeeded = true
+        case let .layerEdit(layerID), let .canvasEdit(layerID):
+            guard selectHistoryLayer(id: layerID) else { return false }
+            succeeded = redoCurrentHistoryEntry()
         }
-        if case let .crop(crop) = entry {
-            return redoDocumentCrop(using: crop)
-        }
+        guard succeeded else { return false }
+        documentRedo.removeLast()
+        documentUndo.append(action)
+        return true
+    }
 
+    private func redoCurrentHistoryEntry() -> Bool {
+        guard let entry = pixelMoveHistory.nextRedo else { return false }
         switch entry {
         case let .move(move):
             guard let pixels = scaledPixels(move.sourcePixels, to: move.destinationRectangle),
@@ -1216,8 +1370,10 @@ final class EditableImage {
             }
             committedStateToken = move.afterStateToken
             publishSelectionRestore(for: move.destinationRectangle)
-        case .crop:
-            return false
+        case let .crop(crop):
+            return redoDocumentCrop(using: crop)
+        case let .expansion(record):
+            return restoreExpansion(record, undo: false)
         case let .cut(cut):
             guard clearPixelRegion(cut.rectangle) else { return false }
             committedStateToken = cut.afterStateToken
@@ -1235,7 +1391,7 @@ final class EditableImage {
     }
 
     private func undoDocumentCrop(using primaryRecord: PixelCropUndoRecord) -> Bool {
-        let originalCanvasGeometry = layers.compactMap({ layer -> PixelCropCanvasGeometry? in
+        let originalCanvasGeometry = layers.compactMap({ layer -> PixelCanvasGeometry? in
             guard case let .crop(record)? = layer.state.pixelMoveHistory.nextUndo,
                   record.cropRectangle == primaryRecord.cropRectangle,
                   !record.reconstructFromCurrentBitmap else {
@@ -1323,6 +1479,98 @@ final class EditableImage {
         return true
     }
 
+    /// Prepares every layer before changing document pixels, history or selection.
+    private func expandCanvas(width: Int, height: Int) -> Bool {
+        let id = UUID()
+        var prepared: [(EditableLayer, NSBitmapImageRep, CanvasExpansionRecord)] = []
+        for layer in layers {
+            let original = layer.bitmap
+            guard let padded = paddedBitmap(from: original, width: width, height: height) else { return false }
+            let record = CanvasExpansionRecord(
+                id: id, original: PixelCanvasGeometry(bitmap: original),
+                expandedWidth: width, expandedHeight: height,
+                originalOpaqueBitmap: original.hasAlpha ? nil : original,
+                beforeStateToken: layer.state.committedStateToken, afterStateToken: UUID()
+            )
+            prepared.append((layer, padded, record))
+        }
+        for (layer, padded, record) in prepared {
+            layer.state.pixelMoveHistory.recordExpansion(record)
+            layer.state.bitmap = padded
+            layer.state.committedStateToken = record.afterStateToken
+            refreshImageWrapper(for: layer)
+        }
+        recordDocumentAction(.canvasEdit(activeLayer.id))
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
+    /// Copies the original into the top left, retaining its resolution and alpha layout.
+    private func paddedBitmap(from original: NSBitmapImageRep, width: Int, height: Int) -> NSBitmapImageRep? {
+        guard let source = bitmapWithAlpha(original),
+              let padded = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                bitsPerSample: source.bitsPerSample, samplesPerPixel: source.samplesPerPixel,
+                hasAlpha: true, isPlanar: source.isPlanar, colorSpaceName: source.colorSpaceName,
+                bitmapFormat: source.bitmapFormat, bytesPerRow: 0, bitsPerPixel: source.bitsPerPixel
+              ), padded.numberOfPlanes <= 5 else { return nil }
+        var planes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: 5)
+        padded.getBitmapDataPlanes(&planes)
+        for plane in planes.prefix(padded.numberOfPlanes) {
+            guard let plane else { return nil }
+            plane.update(repeating: 0, count: padded.bytesPerPlane)
+        }
+        guard Self.copyPixelRegion(from: source, to: padded, destinationX: 0, y: 0) else { return nil }
+        padded.size = CGSize(width: original.size.width * CGFloat(width) / CGFloat(original.pixelsWide),
+                             height: original.size.height * CGFloat(height) / CGFloat(original.pixelsHigh))
+        return padded
+    }
+
+    private func expansionRecord(for layer: EditableLayer, undo: Bool) -> CanvasExpansionRecord? {
+        let history = layer.state.pixelMoveHistory
+        guard case let .expansion(record)? = undo ? history.nextUndo : history.nextRedo else { return nil }
+        return record
+    }
+
+    /// Applies a canvas history step only when every layer has reached the same expansion.
+    private func restoreExpansion(_ expansion: CanvasExpansionRecord, undo: Bool) -> Bool {
+        var prepared: [(EditableLayer, NSBitmapImageRep, CanvasExpansionRecord)] = []
+        for layer in layers {
+            guard let record = expansionRecord(for: layer, undo: undo), record.id == expansion.id else { return false }
+            let restored: NSBitmapImageRep?
+            if undo {
+                if let opaque = record.originalOpaqueBitmap {
+                    restored = Self.makeBitmapCopy(from: opaque)
+                } else {
+                    let bounds = PixelRectangle(x: 0, y: 0, width: record.original.pixelWidth,
+                                                height: record.original.pixelHeight)
+                    restored = makePixelRegion(from: layer.bitmap, rectangle: bounds)
+                }
+                restored?.size = record.original.size
+            } else {
+                restored = paddedBitmap(from: layer.bitmap, width: record.expandedWidth, height: record.expandedHeight)
+            }
+            guard let restored else { return false }
+            prepared.append((layer, restored, record))
+        }
+        for (layer, restored, record) in prepared {
+            layer.state.bitmap = restored
+            if undo {
+                layer.state.committedStateToken = record.beforeStateToken
+                layer.state.pixelMoveHistory.didUndo()
+            } else {
+                layer.state.committedStateToken = record.afterStateToken
+                layer.state.pixelMoveHistory.didRedo()
+            }
+            refreshImageWrapper(for: layer)
+        }
+        publishSelectionClear()
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
     /// Whether a selection can be cropped without discarding pixels outside the image.
     func canCrop(to selection: Selection?) -> Bool {
         guard let selection else { return false }
@@ -1361,6 +1609,7 @@ final class EditableImage {
             state.committedStateToken = afterStateToken
             refreshImageWrapper(for: layer)
         }
+        recordDocumentAction(.canvasEdit(activeLayer.id))
         publishSelectionClear()
         invalidateCompositeCache()
         revision += 1
@@ -1402,19 +1651,15 @@ final class EditableImage {
         let initialState = UUID()
         layerStackStateToken = initialState
         savedLayerStackStateToken = initialState
+        layers[0].state.pixelMoveHistory.setMemoryLimit(Int.max)
     }
 
-    /// Shares the document budget evenly across layers and trims oldest records when
-    /// adding or removing a layer changes each layer's assigned capacity.
+    /// Lets each layer record its edit before the document timeline evicts older entries.
     private func rebalanceUndoMemoryLimits() {
-        guard !layers.isEmpty else { return }
-        let layerCount = layers.count
-        let baseShare = undoMemoryLimitInBytes / layerCount
-        let remainder = undoMemoryLimitInBytes % layerCount
-        for (index, layer) in layers.enumerated() {
-            let limit = baseShare + (index < remainder ? 1 : 0)
-            layer.state.pixelMoveHistory.setMemoryLimit(limit)
+        for layer in layers {
+            layer.state.pixelMoveHistory.setMemoryLimit(Int.max)
         }
+        trimDocumentHistoryToBudget()
     }
 
     /// Marks the exact currently visible image state as saved.
@@ -1515,19 +1760,21 @@ final class EditableImage {
 
     /// Adds an alpha sample to opaque bitmap data without converting its color space.
     private func ensureAlphaChannel() -> Bool {
-        guard !bitmap.hasAlpha else {
-            return true
-        }
+        guard !bitmap.hasAlpha else { return true }
+        guard let converted = bitmapWithAlpha(bitmap) else { return false }
+        bitmap = converted
+        refreshImageWrapper()
+        return true
+    }
 
-        if let alphaBitmap = makeFastRGBAColorBitmap(from: bitmap) {
-            bitmap = alphaBitmap
-            refreshImageWrapper()
-            return true
-        }
+    /// Returns an alpha-capable bitmap without changing its owning layer.
+    private func bitmapWithAlpha(_ bitmap: NSBitmapImageRep) -> NSBitmapImageRep? {
+        if bitmap.hasAlpha { return bitmap }
+        if let fast = makeFastRGBAColorBitmap(from: bitmap) { return fast }
 
         let sourceSampleCount = bitmap.samplesPerPixel
         let bitsPerSample = bitmap.bitsPerSample
-        guard sourceSampleCount > 0, sourceSampleCount < Int.max else { return false }
+        guard sourceSampleCount > 0, sourceSampleCount < Int.max else { return nil }
 
         let workingBitsPerSample = max(8, min(bitsPerSample, 16))
         let preservesChannelSamples = workingBitsPerSample == bitsPerSample
@@ -1550,7 +1797,7 @@ final class EditableImage {
             bytesPerRow: 0,
             bitsPerPixel: 0
         ) else {
-            return false
+            return nil
         }
 
         let maximumSampleValue = workingBitsPerSample == 16 ? Int(UInt16.max) : Int(UInt8.max)
@@ -1591,11 +1838,9 @@ final class EditableImage {
             }
         }
 
-        guard copied else { return false }
+        guard copied else { return nil }
         alphaBitmap.size = bitmap.size
-        bitmap = alphaBitmap
-        refreshImageWrapper()
-        return true
+        return alphaBitmap
     }
 
     /// Adds opaque alpha to a common packed RGB bitmap by interleaving samples directly.
@@ -2276,12 +2521,23 @@ final class EditableImage {
         for session: PixelPasteSession,
         previousPixels: NSBitmapImageRep? = nil
     ) -> NSBitmapImageRep? {
-        guard let pixels = scaledPixels(session.pixelRegion, to: session.destinationRectangle) else { return nil }
+        let destination = session.destinationRectangle
+        let visible = session.visibleRectangle
+        guard let scaled = scaledPixels(session.pixelRegion, to: destination) else { return nil }
+        let pixels: NSBitmapImageRep
+        if visible == destination {
+            pixels = scaled
+        } else {
+            let sourceRect = PixelRectangle(x: visible.x - destination.x, y: visible.y - destination.y,
+                                            width: visible.width, height: visible.height)
+            guard let clipped = makePixelRegion(from: scaled, rectangle: sourceRect) else { return nil }
+            pixels = clipped
+        }
         if let previousPixels, Self.hasMatchingPackedLayout(pixels, previousPixels),
            Self.isFullyTransparent(previousPixels) {
             return pixels
         }
-        return makeSourceOverRegion(pixels, over: bitmap, at: session.destinationRectangle)
+        return makeSourceOverRegion(pixels, over: bitmap, at: visible)
     }
 
     private func clearPixelRegion(_ rectangle: PixelRectangle, in target: NSBitmapImageRep? = nil) -> Bool {
@@ -2491,7 +2747,7 @@ final class EditableImage {
         let previousDestinationPixels = makePixelRegion(from: bitmap, rectangle: destination)
         guard clearPixelRegion(source),
               copyPixelRegion(from: pixels, toX: destination.x, y: destination.y) else {
-            pixelMoveHistory.clear()
+            clearDocumentHistory()
             return false
         }
 
@@ -2504,8 +2760,9 @@ final class EditableImage {
                 beforeStateToken: beforeStateToken,
                 afterStateToken: afterStateToken
             )
+            if case .move? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
         } else {
-            pixelMoveHistory.clear()
+            clearDocumentHistory()
         }
 
         committedStateToken = afterStateToken

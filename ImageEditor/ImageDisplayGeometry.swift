@@ -120,10 +120,13 @@ struct ImageDisplayGeometry {
             return nil
         }
 
-        return CGPoint(
-            x: (canvasX - x) / scale,
-            y: (y + height - canvasY) / scale
-        )
+        return unboundedImagePoint(fromCanvasPoint: point)
+    }
+
+    /// Converts pointer positions on handles of a floating image extending into the letterbox.
+    func unboundedImagePoint(fromCanvasPoint point: CGPoint) -> CGPoint? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        return CGPoint(x: (point.x - x) / scale, y: (y + height - point.y) / scale)
     }
 
     /// Converts a canvas point into image space, clamping it to the image edge

@@ -57,8 +57,8 @@ class FloatingPixelSession {
     private(set) var resizedPreview: NSImage?
     private var previewTask: Task<Void, Never>?
 
-    private let imageWidth: Int
-    private let imageHeight: Int
+    fileprivate let imageWidth: Int
+    fileprivate let imageHeight: Int
     private(set) var destinationRectangle: PixelRectangle
     private(set) var stateToken = UUID()
     private var savedDestination: (rectangle: PixelRectangle, token: UUID)?
@@ -81,13 +81,22 @@ class FloatingPixelSession {
         image.addRepresentation(pixelRegion)
     }
 
-    /// Positions the current-sized destination relative to its initial top-left corner.
+    /// On an oversized axis, slide the image between its two flush edges.
+    /// On a fitting axis, keep the pasted or moved pixels inside the canvas.
     @discardableResult
     func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
         let width = destinationRectangle.width
         let height = destinationRectangle.height
-        let dx = min(max(x, -initialRectangle.x), imageWidth - width - initialRectangle.x)
-        let dy = min(max(y, -initialRectangle.y), imageHeight - height - initialRectangle.y)
+        let xRange = imageWidth - width
+        let yRange = imageHeight - height
+        // A resize can leave its fixed corner outside this range. Let the next drag
+        // bring that corner inside without snapping the stationary axis.
+        let minX = min(0, xRange, destinationRectangle.x) - initialRectangle.x
+        let maxX = max(0, xRange, destinationRectangle.x) - initialRectangle.x
+        let minY = min(0, yRange, destinationRectangle.y) - initialRectangle.y
+        let maxY = max(0, yRange, destinationRectangle.y) - initialRectangle.y
+        let dx = min(max(x, minX), maxX)
+        let dy = min(max(y, minY), maxY)
         updateDestination(PixelRectangle(x: initialRectangle.x + dx, y: initialRectangle.y + dy, width: width, height: height))
         return offset
     }
@@ -99,19 +108,21 @@ class FloatingPixelSession {
         let top = corner == .topLeft || corner == .topRight
         let anchorX = left ? original.maxX : original.x
         let anchorY = top ? original.maxY : original.y
-        var width = min(max(1, original.width + (left ? -delta.x : delta.x)), left ? anchorX : imageWidth - anchorX)
-        var height = min(max(1, original.height + (top ? -delta.y : delta.y)), top ? anchorY : imageHeight - anchorY)
+        var width = min(max(1, original.width + (left ? -delta.x : delta.x)), max(original.width, left ? anchorX : imageWidth - anchorX))
+        var height = min(max(1, original.height + (top ? -delta.y : delta.y)), max(original.height, top ? anchorY : imageHeight - anchorY))
         if maintainAspectRatio,
            let geometry = SelectionGeometry(width: Double(original.width), height: Double(original.height)),
            let fitted = geometry.resized(toWidth: Double(width), height: Double(height), maintainAspectRatio: true) {
             width = max(1, Int(fitted.width.rounded()))
             height = max(1, Int(fitted.height.rounded()))
         }
-        updateDestination(PixelRectangle(
+        let resized = PixelRectangle(
             x: left ? anchorX - width : anchorX,
             y: top ? anchorY - height : anchorY,
             width: width, height: height
-        ))
+        )
+        guard resized.x < imageWidth, resized.y < imageHeight, resized.maxX > 0, resized.maxY > 0 else { return }
+        updateDestination(resized)
     }
 
     private func updateDestination(_ rectangle: PixelRectangle) {
@@ -179,6 +190,15 @@ final class PixelMoveSession: FloatingPixelSession {
 
 /// A floating clipboard image initially centered within the canvas.
 final class PixelPasteSession: FloatingPixelSession {
+    /// The destination pixels that contribute to the canvas after positioning and scaling.
+    var visibleRectangle: PixelRectangle {
+        let destination = destinationRectangle
+        let x = max(0, destination.x)
+        let y = max(0, destination.y)
+        return PixelRectangle(x: x, y: y, width: min(imageWidth, destination.maxX) - x,
+                              height: min(imageHeight, destination.maxY) - y)
+    }
+
     init(pixelRegion: NSBitmapImageRep, imageWidth: Int, imageHeight: Int) {
         let initialRectangle = PixelRectangle(
             x: (imageWidth - pixelRegion.pixelsWide) / 2,

@@ -26,8 +26,8 @@ final class PixelMoveUndoRecord {
     }
 }
 
-/// Stores the prior bitmap or reconstruction metadata needed to undo or redo one crop.
-struct PixelCropCanvasGeometry {
+/// Records the pixel dimensions, resolution and color space before a canvas size change.
+struct PixelCanvasGeometry {
     let pixelWidth: Int
     let pixelHeight: Int
     let size: NSSize
@@ -44,7 +44,7 @@ struct PixelCropCanvasGeometry {
 /// Stores the prior bitmap and bounds needed to undo or redo one crop.
 final class PixelCropUndoRecord {
     let previousBitmap: NSBitmapImageRep?
-    let canvasGeometry: PixelCropCanvasGeometry
+    let canvasGeometry: PixelCanvasGeometry
     let cropRectangle: PixelRectangle
     let reconstructFromCurrentBitmap: Bool
     let memoryCostInBytes: Int
@@ -53,7 +53,7 @@ final class PixelCropUndoRecord {
 
     init(
         previousBitmap: NSBitmapImageRep?,
-        canvasGeometry: PixelCropCanvasGeometry,
+        canvasGeometry: PixelCanvasGeometry,
         cropRectangle: PixelRectangle,
         beforeStateToken: UUID,
         afterStateToken: UUID,
@@ -100,7 +100,8 @@ final class PixelCutUndoRecord {
 final class PixelPasteUndoRecord {
     let rectangle: PixelRectangle
     let pastedPixels: NSBitmapImageRep
-    let previousDestinationPixels: NSBitmapImageRep
+    private let previousDestinationPixels: NSBitmapImageRep?
+    private let compressedPreviousPixels: Data?
     let memoryCostInBytes: Int
     let beforeStateToken: UUID
     let afterStateToken: UUID
@@ -110,17 +111,52 @@ final class PixelPasteUndoRecord {
         pastedPixels: NSBitmapImageRep,
         previousDestinationPixels: NSBitmapImageRep,
         beforeStateToken: UUID,
-        afterStateToken: UUID
+        afterStateToken: UUID,
+        memoryLimitInBytes: Int
     ) {
         self.rectangle = rectangle
         self.pastedPixels = pastedPixels
-        self.previousDestinationPixels = previousDestinationPixels
         let (pasteCost, pasteOverflow) = pastedPixels.bytesPerPlane.multipliedReportingOverflow(by: pastedPixels.numberOfPlanes)
         let (previousCost, previousOverflow) = previousDestinationPixels.bytesPerPlane.multipliedReportingOverflow(by: previousDestinationPixels.numberOfPlanes)
         let (totalCost, totalOverflow) = pasteCost.addingReportingOverflow(previousCost)
-        memoryCostInBytes = pasteOverflow || previousOverflow || totalOverflow || totalCost <= 0 ? Int.max : totalCost
+        if !pasteOverflow, !previousOverflow, !totalOverflow, totalCost > memoryLimitInBytes,
+           let png = previousDestinationPixels.representation(using: .png, properties: [:]),
+           png.count < previousCost {
+            compressedPreviousPixels = png
+            self.previousDestinationPixels = nil
+            let (compressedCost, overflow) = pasteCost.addingReportingOverflow(png.count)
+            memoryCostInBytes = overflow ? Int.max : compressedCost
+        } else {
+            compressedPreviousPixels = nil
+            self.previousDestinationPixels = previousDestinationPixels
+            memoryCostInBytes = pasteOverflow || previousOverflow || totalOverflow || totalCost <= 0 ? Int.max : totalCost
+        }
         self.beforeStateToken = beforeStateToken
         self.afterStateToken = afterStateToken
+    }
+
+    func pixelsBeforePaste() -> NSBitmapImageRep? {
+        if let previousDestinationPixels { return previousDestinationPixels }
+        guard let compressedPreviousPixels else { return nil }
+        return NSBitmapImageRep(data: compressedPreviousPixels)
+    }
+}
+
+/// Transparent padding is reproducible. Only layers converted from an opaque pixel format
+/// need to retain a bitmap to restore their original samples and layout exactly.
+struct CanvasExpansionRecord {
+    let id: UUID
+    let original: PixelCanvasGeometry
+    let expandedWidth: Int
+    let expandedHeight: Int
+    let originalOpaqueBitmap: NSBitmapImageRep?
+    let beforeStateToken: UUID
+    let afterStateToken: UUID
+
+    var memoryCostInBytes: Int {
+        guard let bitmap = originalOpaqueBitmap else { return 0 }
+        let (bytes, overflow) = bitmap.bytesPerPlane.multipliedReportingOverflow(by: bitmap.numberOfPlanes)
+        return overflow || bytes <= 0 ? Int.max : bytes
     }
 }
 
@@ -128,6 +164,7 @@ final class PixelPasteUndoRecord {
 enum PixelEditUndoRecord {
     case move(PixelMoveUndoRecord)
     case crop(PixelCropUndoRecord)
+    case expansion(CanvasExpansionRecord)
     case cut(PixelCutUndoRecord)
     case paste(PixelPasteUndoRecord)
 
@@ -135,6 +172,7 @@ enum PixelEditUndoRecord {
         switch self {
         case let .move(record): record.memoryCostInBytes
         case let .crop(record): record.memoryCostInBytes
+        case let .expansion(record): record.memoryCostInBytes
         case let .cut(record): record.memoryCostInBytes
         case let .paste(record): record.memoryCostInBytes
         }
@@ -202,7 +240,7 @@ final class PixelMoveUndoHistory {
     ) {
         let entry = PixelCropUndoRecord(
             previousBitmap: previousBitmap,
-            canvasGeometry: PixelCropCanvasGeometry(bitmap: previousBitmap),
+            canvasGeometry: PixelCanvasGeometry(bitmap: previousBitmap),
             cropRectangle: cropRectangle,
             beforeStateToken: beforeStateToken,
             afterStateToken: afterStateToken
@@ -212,7 +250,7 @@ final class PixelMoveUndoHistory {
 
     /// Records a shared crop for a newly added layer without retaining its bitmap.
     func recordReconstructedCrop(
-        canvasGeometry: PixelCropCanvasGeometry,
+        canvasGeometry: PixelCanvasGeometry,
         cropRectangle: PixelRectangle,
         stateToken: UUID
     ) {
@@ -243,15 +281,21 @@ final class PixelMoveUndoHistory {
         pastedPixels: NSBitmapImageRep,
         previousDestinationPixels: NSBitmapImageRep,
         beforeStateToken: UUID,
-        afterStateToken: UUID
+        afterStateToken: UUID,
+        compressionThresholdInBytes: Int? = nil
     ) {
         record(.paste(PixelPasteUndoRecord(
             rectangle: rectangle,
             pastedPixels: pastedPixels,
             previousDestinationPixels: previousDestinationPixels,
             beforeStateToken: beforeStateToken,
-            afterStateToken: afterStateToken
+            afterStateToken: afterStateToken,
+            memoryLimitInBytes: compressionThresholdInBytes ?? memoryLimitInBytes
         )))
+    }
+
+    func recordExpansion(_ expansion: CanvasExpansionRecord) {
+        record(.expansion(expansion))
     }
 
     private func record(_ entry: PixelEditUndoRecord) {
@@ -293,16 +337,30 @@ final class PixelMoveUndoHistory {
     /// Returns the latest undo record without changing stack state.
     var nextUndo: PixelEditUndoRecord? { undoEntries.last }
 
-    /// Returns retained undoable crop records in chronological order.
-    var undoableCropRecords: [PixelCropUndoRecord] {
-        undoEntries.compactMap { entry in
-            guard case let .crop(record) = entry else { return nil }
-            return record
+    /// A newly added layer follows the same retained canvas-size changes in chronological order.
+    var undoableCanvasEdits: [PixelEditUndoRecord] {
+        undoEntries.filter {
+            switch $0 {
+            case .crop, .expansion: true
+            default: false
+            }
         }
     }
 
     /// Returns the latest redo record without changing stack state.
     var nextRedo: PixelEditUndoRecord? { redoEntries.last }
+
+    /// Drops an oldest edit when another layer needs the shared document budget.
+    @discardableResult
+    func discardOldestUndo() -> Bool {
+        guard !undoEntries.isEmpty else { return false }
+        undoEntries.removeFirst()
+        return true
+    }
+
+    func clearRedo() {
+        redoEntries.removeAll(keepingCapacity: true)
+    }
 
     /// Clears both stacks when an edit succeeds but its rollback data cannot be captured.
     func clear() {

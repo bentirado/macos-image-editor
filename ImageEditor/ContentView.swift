@@ -5,6 +5,7 @@ struct ContentView: View {
     @Binding var newCanvasRequest: UUID?
     @State private var showsNewCanvasSheet = false
     @State private var requestedDimensions: (width: Int, height: Int)?
+    @State private var oversizedPaste: NSBitmapImageRep?
     @State private var pendingReplacement: (() -> Void)?
     @State private var documentController = ImageDocumentController()
     @State private var openedDocument: ImageDocument?
@@ -143,6 +144,17 @@ struct ContentView: View {
             Text("Your edits to this image have not been saved.")
         }
         .alert(
+            "The pasted image is larger than the canvas.",
+            isPresented: Binding(get: { oversizedPaste != nil }, set: { if !$0 { oversizedPaste = nil } }),
+            presenting: oversizedPaste
+        ) { pixels in
+            Button("Expand Canvas") { startPaste(pixels, expandingCanvas: true) }
+            Button("Keep Canvas Size") { startPaste(pixels) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Expand the canvas to fit the image, or keep its size and position the part you want to paste.")
+        }
+        .alert(
             documentError?.title ?? "",
             isPresented: Binding(
                 get: { documentError != nil },
@@ -187,6 +199,7 @@ struct ContentView: View {
             showsNewCanvasSheet ? nil : ClipboardEditingActions(
                 copy: { copySelectionToClipboard() },
                 cut: { cutSelectionToClipboard() },
+                paste: { pasteFromClipboard() },
                 canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
                 canCut: editableImage?.canCopyPixels(in: canvasSelection) == true
             )
@@ -451,6 +464,27 @@ struct ContentView: View {
             return false
         }
         return editableImage.cutPixels(in: canvasSelection) != nil
+    }
+
+    /// Retains the clipboard snapshot until the user chooses how to place an oversized image.
+    private func pasteFromClipboard() {
+        guard let editableImage, editableImage.floatingPixelMove == nil,
+              editableImage.floatingPixelPaste == nil, let pixels = ImageClipboard.read() else { return }
+        if pixels.pixelsWide > editableImage.bitmap.pixelsWide || pixels.pixelsHigh > editableImage.bitmap.pixelsHigh {
+            oversizedPaste = pixels
+        } else {
+            startPaste(pixels)
+        }
+    }
+
+    private func startPaste(_ pixels: NSBitmapImageRep, expandingCanvas: Bool = false) {
+        guard let editableImage else { return }
+        guard let session = editableImage.beginPixelPaste(pixels, expandingCanvas: expandingCanvas) else {
+            documentError = ("Unable to Paste", "The bitmap could not be created at this size.")
+            return
+        }
+        editableImage.setFloatingPixelPaste(session)
+        if editableImage.supportsPixelMovement { canvasTool = .movePixels }
     }
 
     /// Handles Create once the dimensions sheet has closed so replacement prompts can take focus.

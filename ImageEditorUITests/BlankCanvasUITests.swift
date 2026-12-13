@@ -5,6 +5,7 @@ import XCTest
 @MainActor
 final class BlankCanvasUITests: XCTestCase {
 
+
     func testLaunchAcceptsClipboardPixelsOnDefaultCanvasAndFirstSaveAsksForDestination() throws {
         let app = launchEditor()
         defer { app.terminate() }
@@ -134,6 +135,187 @@ final class BlankCanvasUITests: XCTestCase {
         try assertCenteredPaste(in: app, atX: 399, y: 299)
     }
 
+    func testCancelOversizedPasteKeepsSelectionAndExpandCanBeUndoneSeparately() throws {
+        let app = launchEditor()
+        defer { app.terminate() }
+        requestNewCanvas(in: app)
+        app.buttons["100%"].click()
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        let center = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.click(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 15, dy: 7)))
+        let previousSelection = try XCTUnwrap(canvas.value as? String)
+        XCTAssertNotEqual(previousSelection, "No selection")
+        try withClipboardPNG(width: 96, height: 12) {
+            app.typeKey("v", modifierFlags: .command)
+            let expand = app.buttons["Expand Canvas"]
+            XCTAssertTrue(expand.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Keep Canvas Size"].exists)
+            app.buttons["Cancel"].click()
+            XCTAssertEqual(canvas.value as? String, previousSelection)
+            app.menuBars.menuBarItems["Edit"].click()
+            XCTAssertFalse(app.menuItems["Undo"].isEnabled)
+            app.typeKey(.escape, modifierFlags: [])
+
+            app.typeKey("v", modifierFlags: .command)
+            expand.click()
+            XCTAssertEqual(canvas.value as? String, "x=0,y=7,width=96,height=12")
+            XCTAssertEqual(app.buttons["Move Pixels"].value as? String, "Selected")
+            app.typeKey("z", modifierFlags: .command)
+            XCTAssertEqual(canvas.value as? String, "No selection")
+            app.typeKey("z", modifierFlags: .command)
+            app.typeKey("v", modifierFlags: .command)
+            XCTAssertTrue(expand.waitForExistence(timeout: 5), "Undo expansion must restore the 74-pixel canvas")
+            app.buttons["Cancel"].click()
+        }
+    }
+
+    func testKeepCanvasAllowsDraggingOversizedPasteAndSavingChosenColumns() throws {
+        let directory = try makeSaveDirectory()
+        let app = launchEditor()
+        defer { app.terminate() }
+        requestNewCanvas(in: app)
+        app.buttons["100%"].click()
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        try withClipboardPNG(width: 96, height: 12) {
+            app.typeKey("v", modifierFlags: .command)
+            let keep = app.buttons["Keep Canvas Size"]
+            XCTAssertTrue(keep.waitForExistence(timeout: 5))
+            keep.click()
+            XCTAssertEqual(canvas.value as? String, "x=-11,y=7,width=96,height=12")
+            let center = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            center.click(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 18, dy: 0)))
+            XCTAssertEqual(canvas.value as? String, "x=0,y=7,width=96,height=12")
+            app.buttons["Select"].click()
+            center.click()
+            app.typeKey("s", modifierFlags: .command)
+            saveUntitledPNG(in: app, to: directory)
+            let saved = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: directory.appendingPathComponent("Untitled.png"))))
+            XCTAssertEqual(saved.pixelsWide, 74)
+            XCTAssertEqual(saved.pixelsHigh, 26)
+            let left = try XCTUnwrap(saved.colorAt(x: 0, y: 7)?.usingColorSpace(.deviceRGB))
+            let right = try XCTUnwrap(saved.colorAt(x: 73, y: 7)?.usingColorSpace(.deviceRGB))
+            XCTAssertGreaterThan(left.redComponent, 0.9)
+            XCTAssertLessThan(left.blueComponent, 0.1)
+            XCTAssertGreaterThan(right.blueComponent, 0.9)
+            XCTAssertLessThan(right.redComponent, 0.1)
+        }
+    }
+
+    func testKeepCanvasShowsOversizedRetinaTIFFOnDefaultCanvas() throws {
+        let app = launchEditor()
+        defer { app.terminate() }
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        try withLargeClipboardImage {
+            app.typeKey("v", modifierFlags: .command)
+            let keep = app.buttons["Keep Canvas Size"]
+            XCTAssertTrue(keep.waitForExistence(timeout: 5))
+            keep.click()
+            XCTAssertEqual(canvas.value as? String, "x=-200,y=-150,width=1200,height=900")
+            app.activate()
+            try assertVisiblePasteColors(on: canvas)
+        }
+    }
+
+    func testExpandingForRetinaTIFFEnablesUndoAndRestoresDefaultCanvas() throws {
+        let app = launchEditor()
+        defer { app.terminate() }
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        try withLargeClipboardImage {
+            app.typeKey("v", modifierFlags: .command)
+            let expand = app.buttons["Expand Canvas"]
+            XCTAssertTrue(expand.waitForExistence(timeout: 5))
+            expand.click()
+            XCTAssertEqual(canvas.value as? String, "x=0,y=0,width=1200,height=900")
+            app.typeKey("z", modifierFlags: .command)
+            let removed = NSPredicate(format: "value == %@", "No selection")
+            expectation(for: removed, evaluatedWith: canvas)
+            waitForExpectations(timeout: 5)
+            app.menuBars.menuBarItems["Edit"].click()
+            let undo = app.menuItems["Undo"]
+            XCTAssertTrue(undo.isEnabled)
+            undo.click()
+            app.activate()
+            let center = try canvasColor(in: canvas.screenshot().image, atFractionX: 0.5)
+            XCTAssertGreaterThan(min(center.redComponent, center.greenComponent, center.blueComponent), 0.9)
+            app.typeKey("v", modifierFlags: .command)
+            XCTAssertTrue(expand.waitForExistence(timeout: 5))
+            app.buttons["Keep Canvas Size"].click()
+            XCTAssertEqual(canvas.value as? String, "x=-200,y=-150,width=1200,height=900")
+        }
+    }
+
+    /// A layer switch after a large screenshot paste must not disable the document's Undo command.
+    func testExpandedRetinaPasteStaysUndoableAfterAddingLayer() throws {
+        let app = launchEditor()
+        defer { app.terminate() }
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        try withLargeClipboardImage {
+            app.typeKey("v", modifierFlags: .command)
+            let expand = app.buttons["Expand Canvas"]
+            XCTAssertTrue(expand.waitForExistence(timeout: 5))
+            expand.click()
+            XCTAssertEqual(canvas.value as? String, "x=0,y=0,width=1200,height=900")
+            app.buttons["Add Layer"].click()
+            XCTAssertTrue(app.buttons["Select Layer 2"].exists)
+            app.menuBars.menuBarItems["Edit"].click()
+            let undo = app.menuItems["Undo"]
+            XCTAssertTrue(undo.isEnabled, "Add Layer should be undoable after committing the paste")
+            undo.click()
+            app.activate()
+            XCTAssertFalse(app.buttons["Select Layer 2"].exists, "The first Undo should remove the new layer")
+            app.typeKey("z", modifierFlags: .command)
+            app.typeKey("z", modifierFlags: .command)
+            app.typeKey("v", modifierFlags: .command)
+            XCTAssertTrue(expand.waitForExistence(timeout: 5), "Undo should restore the original 800 × 600 canvas")
+            app.buttons["Cancel"].click()
+        }
+    }
+
+
+    /// Samples the rendered canvas away from selection handles and the red/blue boundary.
+    private func assertVisiblePasteColors(on canvas: XCUIElement) throws {
+        let screenshot = canvas.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Oversized paste preview"
+        add(attachment)
+        let left = try canvasColor(in: screenshot.image, atFractionX: 0.42)
+        let right = try canvasColor(in: screenshot.image, atFractionX: 0.58)
+        XCTAssertGreaterThan(left.redComponent, max(left.greenComponent, left.blueComponent) + 0.5, "Left preview sample: \(left)")
+        XCTAssertGreaterThan(right.blueComponent, max(right.redComponent, right.greenComponent) + 0.5, "Right preview sample: \(right)")
+    }
+
+    private func canvasColor(in image: NSImage, atFractionX fraction: CGFloat) throws -> NSColor {
+        let cgImage = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        let x = Int(CGFloat(bitmap.pixelsWide) * fraction)
+        return try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+    }
+
+    /// The pixel dimensions exceed the default canvas on both axes, while the point size fits.
+    private func withLargeClipboardImage(perform: () throws -> Void) throws {
+        let channels = 4
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 900, bitsPerSample: 8,
+            samplesPerPixel: channels, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
+            bytesPerRow: 1200 * channels, bitsPerPixel: 8 * channels
+        ))
+        bitmap.size = NSSize(width: 600, height: 450)
+        let bytes = try XCTUnwrap(bitmap.bitmapData)
+        for x in 0..<1200 {
+            bytes[x * channels] = x < 600 ? 255 : 0
+            bytes[x * channels + 1] = 0
+            bytes[x * channels + 2] = x < 600 ? 0 : 255
+            bytes[x * channels + 3] = 255
+        }
+        for y in 1..<900 {
+            (bytes + y * bitmap.bytesPerRow).update(from: bytes, count: bitmap.bytesPerRow)
+        }
+        let data = try XCTUnwrap(bitmap.representation(using: .tiff, properties: [:]))
+        let decoded = try XCTUnwrap(NSBitmapImageRep(data: data))
+        XCTAssertEqual(decoded.size, NSSize(width: 600, height: 450))
+        try withClipboardData(data, type: .tiff, perform: perform)
+    }
+
     private func makeSaveDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("BlankCanvas-\(UUID().uuidString)", isDirectory: true)
@@ -175,16 +357,34 @@ final class BlankCanvasUITests: XCTestCase {
 
     /// A two-pixel-square external PNG gives an exact center for each requested canvas size.
     private func assertCenteredPaste(in app: XCUIApplication, atX x: Int, y: Int) throws {
+        try withClipboardPNG(width: 2, height: 2) {
+            app.typeKey("v", modifierFlags: .command)
+            let canvas = app.descendants(matching: .any)["image-canvas"]
+            let expected = "x=\(x),y=\(y),width=2,height=2"
+            let selection = NSPredicate(format: "value == %@", expected)
+            expectation(for: selection, evaluatedWith: canvas)
+            waitForExpectations(timeout: 5)
+        }
+    }
+
+    /// The left eight columns are red and the remaining columns are blue.
+    private func withClipboardPNG(width: Int, height: Int, perform: () throws -> Void) throws {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0
         ))
-        var red = [255, 0, 0, 255]
-        for row in 0..<2 {
-            for column in 0..<2 { bitmap.setPixel(&red, atX: column, y: row) }
+        for row in 0..<height {
+            for column in 0..<width {
+                var pixel = column < 8 ? [255, 0, 0, 255] : [0, 0, 255, 255]
+                bitmap.setPixel(&pixel, atX: column, y: row)
+            }
         }
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try withClipboardData(png, type: .png, perform: perform)
+    }
+
+    private func withClipboardData(_ data: Data, type: NSPasteboard.PasteboardType, perform: () throws -> Void) throws {
         let clipboard = NSPasteboard.general
         let originalItems = (clipboard.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
@@ -194,7 +394,7 @@ final class BlankCanvasUITests: XCTestCase {
             return copy
         }
         clipboard.clearContents()
-        XCTAssertTrue(clipboard.setData(png, forType: .png))
+        XCTAssertTrue(clipboard.setData(data, forType: type))
         let fixtureChangeCount = clipboard.changeCount
         defer {
             if clipboard.changeCount == fixtureChangeCount {
@@ -203,11 +403,6 @@ final class BlankCanvasUITests: XCTestCase {
             }
         }
 
-        app.typeKey("v", modifierFlags: .command)
-        let canvas = app.descendants(matching: .any)["image-canvas"]
-        let expected = "x=\(x),y=\(y),width=2,height=2"
-        let selection = NSPredicate(format: "value == %@", expected)
-        expectation(for: selection, evaluatedWith: canvas)
-        waitForExpectations(timeout: 5)
+        try perform()
     }
 }
