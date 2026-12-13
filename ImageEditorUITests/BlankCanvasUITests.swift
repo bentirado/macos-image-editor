@@ -325,12 +325,31 @@ final class BlankCanvasUITests: XCTestCase {
     }
 
     private func saveUntitledPNG(in app: XCUIApplication, to directory: URL) {
-        let save = app.buttons["OKButton"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        let savePanel = app.sheets.firstMatch
+        XCTAssertTrue(savePanel.waitForExistence(timeout: 5), app.debugDescription)
         app.typeKey("g", modifierFlags: [.command, .shift])
+        let goToFolder = app.sheets.element(boundBy: 1)
+        XCTAssertTrue(goToFolder.waitForExistence(timeout: 5), app.debugDescription)
         app.typeText(directory.path)
         app.typeKey(.return, modifierFlags: [])
+
+        let folderSheetDismissed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: goToFolder
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [folderSheetDismissed], timeout: 5), .completed, app.debugDescription)
+
+        let save = savePanel.buttons["OKButton"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
         save.click()
+
+        let output = directory.appendingPathComponent("Untitled.png")
+        let fileWritten = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in FileManager.default.fileExists(atPath: output.path) },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [fileWritten], timeout: 10), .completed,
+                       "Save panel closed without creating \(output.path). \(app.debugDescription)")
     }
 
     private func requestNewCanvas(in app: XCUIApplication) {

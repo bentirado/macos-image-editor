@@ -1483,9 +1483,14 @@ final class EditableImage {
     private func expandCanvas(width: Int, height: Int) -> Bool {
         let id = UUID()
         var prepared: [(EditableLayer, NSBitmapImageRep, CanvasExpansionRecord)] = []
-        for layer in layers {
+        for (index, layer) in layers.enumerated() {
             let original = layer.bitmap
-            guard let padded = paddedBitmap(from: original, width: width, height: height) else { return false }
+            guard let padded = paddedBitmap(
+                from: original,
+                width: width,
+                height: height,
+                fillWithWhite: index == 0
+            ) else { return false }
             let record = CanvasExpansionRecord(
                 id: id, original: PixelCanvasGeometry(bitmap: original),
                 expandedWidth: width, expandedHeight: height,
@@ -1507,7 +1512,12 @@ final class EditableImage {
     }
 
     /// Copies the original into the top left, retaining its resolution and alpha layout.
-    private func paddedBitmap(from original: NSBitmapImageRep, width: Int, height: Int) -> NSBitmapImageRep? {
+    private func paddedBitmap(
+        from original: NSBitmapImageRep,
+        width: Int,
+        height: Int,
+        fillWithWhite: Bool = false
+    ) -> NSBitmapImageRep? {
         guard let source = bitmapWithAlpha(original),
               let padded = NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
@@ -1515,16 +1525,49 @@ final class EditableImage {
                 hasAlpha: true, isPlanar: source.isPlanar, colorSpaceName: source.colorSpaceName,
                 bitmapFormat: source.bitmapFormat, bytesPerRow: 0, bitsPerPixel: source.bitsPerPixel
               ), padded.numberOfPlanes <= 5 else { return nil }
-        var planes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: 5)
-        padded.getBitmapDataPlanes(&planes)
-        for plane in planes.prefix(padded.numberOfPlanes) {
-            guard let plane else { return nil }
-            plane.update(repeating: 0, count: padded.bytesPerPlane)
+        if !padded.isPlanar {
+            guard let data = padded.bitmapData else { return nil }
+            let (byteCount, overflow) = padded.bytesPerRow.multipliedReportingOverflow(by: padded.pixelsHigh)
+            guard !overflow else { return nil }
+            data.update(repeating: fillWithWhite && supportsAllWhiteBytePattern(padded) ? 255 : 0,
+                        count: byteCount)
+            if fillWithWhite, !supportsAllWhiteBytePattern(padded), !fillBitmap(padded, with: .white) {
+                return nil
+            }
+        } else {
+            var planes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: 5)
+            padded.getBitmapDataPlanes(&planes)
+            for plane in planes.prefix(padded.numberOfPlanes) {
+                guard let plane else { return nil }
+                plane.update(repeating: 0, count: padded.bytesPerPlane)
+            }
+            if fillWithWhite, !fillBitmap(padded, with: .white) { return nil }
         }
         guard Self.copyPixelRegion(from: source, to: padded, destinationX: 0, y: 0) else { return nil }
         padded.size = CGSize(width: original.size.width * CGFloat(width) / CGFloat(original.pixelsWide),
                              height: original.size.height * CGFloat(height) / CGFloat(original.pixelsHigh))
         return padded
+    }
+
+    /// Returns whether 0xFF in every stored sample represents opaque white for this bitmap.
+    private func supportsAllWhiteBytePattern(_ bitmap: NSBitmapImageRep) -> Bool {
+        !bitmap.bitmapFormat.contains(.floatingPointSamples)
+            && (bitmap.colorSpaceName == .deviceRGB
+                || bitmap.colorSpaceName == .calibratedRGB
+                || bitmap.colorSpaceName.rawValue == "NSDeviceWhiteColorSpace"
+                || bitmap.colorSpaceName.rawValue == "NSCalibratedWhiteColorSpace")
+    }
+
+    /// Fills uncommon formats through AppKit's color conversion path.
+    private func fillBitmap(_ bitmap: NSBitmapImageRep, with color: NSColor) -> Bool {
+        guard bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 else { return false }
+        let converted = color.usingColorSpace(bitmap.colorSpace) ?? color
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                bitmap.setColor(converted, atX: x, y: y)
+            }
+        }
+        return true
     }
 
     private func expansionRecord(for layer: EditableLayer, undo: Bool) -> CanvasExpansionRecord? {
@@ -1549,7 +1592,12 @@ final class EditableImage {
                 }
                 restored?.size = record.original.size
             } else {
-                restored = paddedBitmap(from: layer.bitmap, width: record.expandedWidth, height: record.expandedHeight)
+                restored = paddedBitmap(
+                    from: layer.bitmap,
+                    width: record.expandedWidth,
+                    height: record.expandedHeight,
+                    fillWithWhite: layers.first === layer
+                )
             }
             guard let restored else { return false }
             prepared.append((layer, restored, record))
