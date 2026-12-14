@@ -385,11 +385,11 @@ final class ClipboardEditingTests: XCTestCase {
                 for y in 0..<3 {
                     for x in 0..<6 {
                         let pixel = try pixelSamples(expanded, x: x, y: y)
-                        if x < 2 {
-                            XCTAssertEqual(pixel, original[y * 2 + x])
+                        if (2..<4).contains(x) {
+                            XCTAssertEqual(pixel, original[y * 2 + x - 2])
                         } else if layer === base {
-                            XCTAssertEqual(pixel, [255, 255, 255, 255],
-                                           "The expanded base layer should be white outside the original image")
+                            XCTAssertEqual(pixel[3], 0,
+                                           "Newly expanded base-layer pixels should remain transparent")
                         } else {
                             XCTAssertEqual(pixel[3], 0,
                                            "New padding on upper layers should remain transparent")
@@ -409,8 +409,8 @@ final class ClipboardEditingTests: XCTestCase {
         try assertExpandedLayerPixels()
     }
 
-    /// Canvas expansion fills only the base layer white while a floating paste remains above it.
-    func testExpandedCanvasShowsWhitePaddingBehindFloatingPaste() throws {
+    /// Canvas expansion leaves uncovered padding transparent while the floating paste remains above it.
+    func testExpandedCanvasKeepsPaddingTransparentBehindFloatingPaste() throws {
         let image = try makeEditableImage(width: 2, height: 3)
         let base = try XCTUnwrap(image.layers.first)
         setPixel(base.bitmap, x: 0, y: 0, color: (180, 25, 55, 255))
@@ -423,18 +423,40 @@ final class ClipboardEditingTests: XCTestCase {
         image.setFloatingPixelPaste(paste)
 
         XCTAssertEqual(paste.destinationRectangle, PixelRectangle(x: 0, y: 1, width: 6, height: 1))
-        XCTAssertEqual(try pixelSamples(base.bitmap, x: 0, y: 0), [180, 25, 55, 255])
-        XCTAssertEqual(try pixelSamples(base.bitmap, x: 3, y: 0), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 2, y: 0), [180, 25, 55, 255])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 0, y: 0)[3], 0)
+        XCTAssertEqual(try pixelSamples(upper.bitmap, x: 3, y: 2), [10, 30, 80, 255],
+                       "Every layer should use the same centering offset")
         XCTAssertEqual(try pixelSamples(upper.bitmap, x: 3, y: 0)[3], 0,
                        "Upper layers should keep transparent padding")
 
         let preview = try XCTUnwrap(image.compositedBitmap(forPixelPastePreview: paste))
-        XCTAssertEqual(try pixelSamples(preview, x: 3, y: 0), [255, 255, 255, 255],
-                       "Uncovered expanded space should render as white before the paste is committed")
+        XCTAssertEqual(try pixelSamples(preview, x: 0, y: 0)[3], 0,
+                       "Uncovered expanded space should stay transparent before the paste is committed")
         XCTAssertEqual(try pixelSamples(preview, x: 3, y: 1), [5, 90, 15, 255],
-                       "The floating paste should render over the newly white canvas")
-        XCTAssertEqual(try pixelSamples(preview, x: 1, y: 2), [10, 30, 80, 255],
-                       "Existing pixels on upper layers should remain in place")
+                       "The floating paste should render over the transparent expanded area")
+        XCTAssertEqual(try pixelSamples(preview, x: 3, y: 2), [10, 30, 80, 255],
+                       "Existing upper-layer pixels should share the base-layer centering offset")
+    }
+
+    /// Expansion preserves old pixels exactly and initializes every new base pixel as clear.
+    func testCanvasExpansionAddsTransparentPixelsWithoutChangingExistingPixels() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        setPixel(image.bitmap, x: 1, y: 0, color: (180, 25, 55, 255))
+        let original = samples(image.bitmap)
+        let source = try makeSolidBitmap(width: 4, height: 4, color: (5, 90, 15, 255))
+
+        _ = try XCTUnwrap(image.beginPixelPaste(source, expandingCanvas: true))
+
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 4))
+        for y in 0..<2 {
+            for x in 0..<2 {
+                XCTAssertEqual(try pixelSamples(image.bitmap, x: x + 1, y: y + 1), original[y * 2 + x],
+                               "Expansion must preserve original pixel \(x),\(y)")
+            }
+        }
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 3, y: 3)[3], 0,
+                       "Newly expanded base pixels should be transparent")
     }
 
     func testExpandHeightCentersPasteAndKeepsCommittedPasteSeparateInHistory() throws {
@@ -450,14 +472,54 @@ final class ClipboardEditingTests: XCTestCase {
 
         XCTAssertTrue(image.undoPixelMove())
         XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 6))
-        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 5), [255, 255, 255, 255],
-                       "Undoing the paste should reveal the white expanded canvas")
-        assertSamplesEqual((200, 60, 10, 255), actual: try pixelSamples(image.bitmap, x: 3, y: 0))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 5)[3], 0,
+                       "Undoing the paste should reveal the transparent expanded area")
+        assertSamplesEqual((200, 60, 10, 255), actual: try pixelSamples(image.bitmap, x: 3, y: 2))
         XCTAssertTrue(image.undoPixelMove())
         XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 2))
         XCTAssertTrue(image.redoPixelMove())
         XCTAssertTrue(image.redoPixelMove())
         XCTAssertEqual(samples(image.bitmap), committed)
+    }
+
+    /// Existing layer content stays centered through expansion, paste undo, and expansion redo.
+    func testExpansionCentersExistingPixelsAcrossLayersAndHistory() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        let base = try XCTUnwrap(image.layers.first)
+        setPixel(base.bitmap, x: 0, y: 0, color: (210, 30, 40, 255))
+        setPixel(base.bitmap, x: 1, y: 1, color: (30, 210, 40, 255))
+        let upper = image.addLayer(name: "Overlay")
+        setPixel(upper.bitmap, x: 0, y: 1, color: (40, 50, 220, 255))
+        XCTAssertTrue(image.setActiveLayer(id: base.id))
+        let baseBefore = samples(base.bitmap)
+        let upperBefore = samples(upper.bitmap)
+        let source = try makeSolidBitmap(width: 5, height: 5, color: (200, 120, 15, 255))
+
+        let paste = try XCTUnwrap(image.beginPixelPaste(source, expandingCanvas: true))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 5, height: 5))
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 1, y: 1), [210, 30, 40, 255])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 2, y: 2), [30, 210, 40, 255])
+        XCTAssertEqual(try pixelSamples(upper.bitmap, x: 1, y: 2), [40, 50, 220, 255])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 0, y: 0)[3], 0,
+                       "An odd expansion leaves the extra pixel on the right and bottom")
+        XCTAssertEqual(paste.destinationRectangle, PixelRectangle(x: 0, y: 0, width: 5, height: 5))
+        image.setFloatingPixelPaste(paste)
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+
+        XCTAssertTrue(image.undoPixelMove(), "Undo paste should reveal the centered original content")
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 1, y: 1), [210, 30, 40, 255])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 2, y: 2), [30, 210, 40, 255])
+        XCTAssertEqual(try pixelSamples(upper.bitmap, x: 1, y: 2), [40, 50, 220, 255])
+
+        XCTAssertTrue(image.undoPixelMove(), "The next Undo should restore the original canvas")
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertEqual(samples(base.bitmap), baseBefore)
+        XCTAssertEqual(samples(upper.bitmap), upperBefore)
+        XCTAssertTrue(image.redoPixelMove(), "Redo expansion should use the same center offset")
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 1, y: 1), [210, 30, 40, 255])
+        XCTAssertEqual(try pixelSamples(upper.bitmap, x: 1, y: 2), [40, 50, 220, 255])
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 2, y: 2), [200, 120, 15, 255])
     }
 
     /// Adding a layer commits the floating paste; Undo removes the layer before earlier edits.
@@ -479,7 +541,7 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 3)[3], 255)
         XCTAssertTrue(image.undoPixelMove(), "The next Undo should remove the committed paste")
         XCTAssertEqual(image.pixelSize, CGSize(width: 8, height: 6))
-        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 4, y: 3), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 4, y: 3)[3], 0)
         XCTAssertTrue(image.canUndoPixelMove)
         XCTAssertTrue(image.undoPixelMove(), "The next Undo should restore the original canvas dimensions")
         XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 3))
@@ -524,7 +586,7 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertEqual(image.layers.count, 1)
         XCTAssertEqual(try pixelSamples(image.bitmap, x: 1500, y: 1000)[3], 255)
         XCTAssertTrue(image.undoPixelMove())
-        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1500, y: 1000), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1500, y: 1000)[3], 0)
         XCTAssertTrue(image.undoPixelMove())
         XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
     }
@@ -542,7 +604,7 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertEqual(image.pixelSize, CGSize(width: 1200, height: 900))
         XCTAssertTrue(image.canUndoPixelMove, "Switching layers must retain Undo for the committed paste")
         XCTAssertTrue(image.undoPixelMove())
-        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1000, y: 700), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1000, y: 700)[3], 0)
         XCTAssertTrue(image.undoPixelMove())
         XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
         XCTAssertEqual(image.layers.count, 2)
@@ -565,7 +627,7 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertTrue(image.undoPixelMove(), "The next Undo should remove Layer 2")
         XCTAssertEqual(image.layers.count, 1)
         XCTAssertTrue(image.undoPixelMove(), "The background paste should still be undoable")
-        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1500, y: 1000), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1500, y: 1000)[3], 0)
         XCTAssertTrue(image.undoPixelMove(), "The expansion should still be undoable")
         XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
     }
@@ -592,7 +654,7 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertTrue(image.undoPixelMove()) // Layer 2 insertion
         XCTAssertEqual(image.layers.count, 1)
         XCTAssertTrue(image.undoPixelMove()) // base paste
-        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 3), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 3)[3], 0)
         XCTAssertTrue(image.undoPixelMove()) // expansion
         XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 3))
     }
@@ -607,7 +669,7 @@ final class ClipboardEditingTests: XCTestCase {
         XCTAssertLessThanOrEqual(image.retainedUndoMemoryInBytes, 64 * 1024 * 1024)
         XCTAssertTrue(image.canUndoPixelMove, "A committed 4K paste should be undoable")
         XCTAssertTrue(image.undoPixelMove())
-        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2048, y: 1080), [255, 255, 255, 255])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2048, y: 1080)[3], 0)
         XCTAssertTrue(image.undoPixelMove())
         XCTAssertEqual(image.pixelSize, CGSize(width: 800, height: 600))
     }

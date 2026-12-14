@@ -510,8 +510,9 @@ final class EditableImage {
                                                 stateToken: token)
             case let .expansion(expansion):
                 history.recordExpansion(CanvasExpansionRecord(
-                    id: expansion.id, original: expansion.original, expandedWidth: expansion.expandedWidth,
-                    expandedHeight: expansion.expandedHeight, originalOpaqueBitmap: nil,
+                    id: expansion.id, original: expansion.original, originalOffset: expansion.originalOffset,
+                    expandedWidth: expansion.expandedWidth, expandedHeight: expansion.expandedHeight,
+                    originalOpaqueBitmap: nil,
                     beforeStateToken: token, afterStateToken: token
                 ))
             default: break
@@ -1483,16 +1484,21 @@ final class EditableImage {
     private func expandCanvas(width: Int, height: Int) -> Bool {
         let id = UUID()
         var prepared: [(EditableLayer, NSBitmapImageRep, CanvasExpansionRecord)] = []
-        for (index, layer) in layers.enumerated() {
+        for layer in layers {
             let original = layer.bitmap
+            let originalOffset = PixelOffset(
+                x: (width - original.pixelsWide) / 2,
+                y: (height - original.pixelsHigh) / 2
+            )
             guard let padded = paddedBitmap(
                 from: original,
                 width: width,
                 height: height,
-                fillWithWhite: index == 0
+                originalOffset: originalOffset
             ) else { return false }
             let record = CanvasExpansionRecord(
                 id: id, original: PixelCanvasGeometry(bitmap: original),
+                originalOffset: originalOffset,
                 expandedWidth: width, expandedHeight: height,
                 originalOpaqueBitmap: original.hasAlpha ? nil : original,
                 beforeStateToken: layer.state.committedStateToken, afterStateToken: UUID()
@@ -1511,12 +1517,12 @@ final class EditableImage {
         return true
     }
 
-    /// Copies the original into the top left, retaining its resolution and alpha layout.
+    /// Copies the original at its centered offset and leaves the added canvas area transparent.
     private func paddedBitmap(
         from original: NSBitmapImageRep,
         width: Int,
         height: Int,
-        fillWithWhite: Bool = false
+        originalOffset: PixelOffset
     ) -> NSBitmapImageRep? {
         guard let source = bitmapWithAlpha(original),
               let padded = NSBitmapImageRep(
@@ -1529,11 +1535,7 @@ final class EditableImage {
             guard let data = padded.bitmapData else { return nil }
             let (byteCount, overflow) = padded.bytesPerRow.multipliedReportingOverflow(by: padded.pixelsHigh)
             guard !overflow else { return nil }
-            data.update(repeating: fillWithWhite && supportsAllWhiteBytePattern(padded) ? 255 : 0,
-                        count: byteCount)
-            if fillWithWhite, !supportsAllWhiteBytePattern(padded), !fillBitmap(padded, with: .white) {
-                return nil
-            }
+            data.update(repeating: 0, count: byteCount)
         } else {
             var planes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: 5)
             padded.getBitmapDataPlanes(&planes)
@@ -1541,21 +1543,12 @@ final class EditableImage {
                 guard let plane else { return nil }
                 plane.update(repeating: 0, count: padded.bytesPerPlane)
             }
-            if fillWithWhite, !fillBitmap(padded, with: .white) { return nil }
         }
-        guard Self.copyPixelRegion(from: source, to: padded, destinationX: 0, y: 0) else { return nil }
+        guard Self.copyPixelRegion(from: source, to: padded,
+                                   destinationX: originalOffset.x, y: originalOffset.y) else { return nil }
         padded.size = CGSize(width: original.size.width * CGFloat(width) / CGFloat(original.pixelsWide),
                              height: original.size.height * CGFloat(height) / CGFloat(original.pixelsHigh))
         return padded
-    }
-
-    /// Returns whether 0xFF in every stored sample represents opaque white for this bitmap.
-    private func supportsAllWhiteBytePattern(_ bitmap: NSBitmapImageRep) -> Bool {
-        !bitmap.bitmapFormat.contains(.floatingPointSamples)
-            && (bitmap.colorSpaceName == .deviceRGB
-                || bitmap.colorSpaceName == .calibratedRGB
-                || bitmap.colorSpaceName.rawValue == "NSDeviceWhiteColorSpace"
-                || bitmap.colorSpaceName.rawValue == "NSCalibratedWhiteColorSpace")
     }
 
     /// Fills uncommon formats through AppKit's color conversion path.
@@ -1586,7 +1579,8 @@ final class EditableImage {
                 if let opaque = record.originalOpaqueBitmap {
                     restored = Self.makeBitmapCopy(from: opaque)
                 } else {
-                    let bounds = PixelRectangle(x: 0, y: 0, width: record.original.pixelWidth,
+                    let bounds = PixelRectangle(x: record.originalOffset.x, y: record.originalOffset.y,
+                                                width: record.original.pixelWidth,
                                                 height: record.original.pixelHeight)
                     restored = makePixelRegion(from: layer.bitmap, rectangle: bounds)
                 }
@@ -1596,7 +1590,7 @@ final class EditableImage {
                     from: layer.bitmap,
                     width: record.expandedWidth,
                     height: record.expandedHeight,
-                    fillWithWhite: layers.first === layer
+                    originalOffset: record.originalOffset
                 )
             }
             guard let restored else { return false }

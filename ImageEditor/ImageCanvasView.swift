@@ -3,6 +3,25 @@ import os.signpost
 
 private let canvasPerformanceLog = OSLog(subsystem: "ImageEditor", category: "Canvas")
 
+/// Reuses one small tiled image to show transparency without drawing each checker cell per frame.
+private enum TransparencyCheckerboard {
+    static let color = NSColor(patternImage: makePattern())
+
+    private static func makePattern() -> NSImage {
+        let tileSize: CGFloat = 16
+        let cellSize = tileSize / 2
+        let image = NSImage(size: NSSize(width: tileSize, height: tileSize))
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: image.size).fill()
+        NSColor(calibratedWhite: 0.9, alpha: 1).setFill()
+        NSRect(x: cellSize, y: 0, width: cellSize, height: cellSize).fill()
+        NSRect(x: 0, y: cellSize, width: cellSize, height: cellSize).fill()
+        image.unlockFocus()
+        return image
+    }
+}
+
 /// Draws the editable image and routes pointer input to selection or floating pixel transforms.
 final class ImageCanvasView: NSView {
     
@@ -215,6 +234,9 @@ final class ImageCanvasView: NSView {
                 width: geometry.width,
                 height: geometry.height
             )
+
+            TransparencyCheckerboard.color.setFill()
+            imageRect.fill()
             
             imageToDraw.draw(
                 in: imageRect,

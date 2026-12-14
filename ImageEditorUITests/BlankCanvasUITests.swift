@@ -18,7 +18,7 @@ final class BlankCanvasUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Move Pixels"].value as? String, "Selected")
 
         app.typeKey("s", modifierFlags: .command)
-        XCTAssertTrue(savePanel(in: app).buttons["OKButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(nativeSaveDialog(in: app).buttons["OKButton"].waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(app.buttons["Select Background"].exists)
     }

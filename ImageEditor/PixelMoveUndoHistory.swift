@@ -147,6 +147,7 @@ final class PixelPasteUndoRecord {
 struct CanvasExpansionRecord {
     let id: UUID
     let original: PixelCanvasGeometry
+    let originalOffset: PixelOffset
     let expandedWidth: Int
     let expandedHeight: Int
     let originalOpaqueBitmap: NSBitmapImageRep?
