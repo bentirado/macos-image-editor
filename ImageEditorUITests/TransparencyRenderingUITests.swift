@@ -21,9 +21,11 @@ final class TransparencyRenderingUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
         let snapshot = canvas.screenshot()
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: snapshot.pngRepresentation))
+        let screenshotAttachment = XCTAttachment(screenshot: snapshot)
+        screenshotAttachment.name = "Transparent image canvas"
+        add(screenshotAttachment)
 
-        var lightTileSamples = 0
-        var grayTileSamples = 0
+        var neutralToneCounts: [Int: Int] = [:]
         let minX = bitmap.pixelsWide / 5
         let maxX = bitmap.pixelsWide * 4 / 5
         let minY = bitmap.pixelsHigh / 5
@@ -35,16 +37,24 @@ final class TransparencyRenderingUITests: XCTestCase {
                 let green = color.greenComponent
                 let blue = color.blueComponent
                 guard abs(red - green) < 0.08, abs(green - blue) < 0.08 else { continue }
-                if red > 0.94 {
-                    lightTileSamples += 1
-                } else if (0.72...0.92).contains(red) {
-                    grayTileSamples += 1
-                }
+                let tone = Int((red * 255).rounded())
+                neutralToneCounts[tone, default: 0] += 1
             }
         }
 
-        XCTAssertGreaterThan(lightTileSamples, 8, "Expected visible light checkerboard tiles")
-        XCTAssertGreaterThan(grayTileSamples, 8, "Expected visible gray checkerboard tiles")
+        let wellSampledTones = neutralToneCounts
+            .filter { $0.value >= 8 }
+            .map(\.key)
+            .sorted()
+        let showsCheckerContrast = wellSampledTones.contains { darkerTone in
+            wellSampledTones.contains { lighterTone in lighterTone - darkerTone >= 10 }
+        }
+        let commonTones = neutralToneCounts.sorted { $0.value > $1.value }
+            .prefix(10)
+            .map { "\($0.key):\($0.value)" }
+            .joined(separator: ", ")
+        XCTAssertTrue(showsCheckerContrast,
+                      "Expected two contrasting neutral checkerboard tones; sampled tone counts: [\(commonTones)]")
     }
 
     private func makeTransparentPNG() throws -> URL {

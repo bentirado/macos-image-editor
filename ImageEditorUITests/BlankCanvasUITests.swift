@@ -88,9 +88,9 @@ final class BlankCanvasUITests: XCTestCase {
 
         requestNewCanvas(in: app)
         activeSheet(in: app).buttons["Save"].click()
-        let cancel = activeSheet(in: app).buttons["Cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        cancel.click()
+        let savePanelCancel = nativeSaveDialog(in: app).buttons["CancelButton"]
+        XCTAssertTrue(savePanelCancel.waitForExistence(timeout: 5), app.debugDescription)
+        savePanelCancel.click()
         XCTAssertTrue(app.buttons["Select Layer 2"].exists)
         XCTAssertEqual(app.descendants(matching: .any)["image-canvas"].value as? String, "x=399,y=299,width=2,height=2")
 
@@ -114,7 +114,7 @@ final class BlankCanvasUITests: XCTestCase {
         try assertCenteredPaste(in: app, atX: 36, y: 12)
         app.typeKey("s", modifierFlags: .command)
         XCTAssertTrue(nativeSaveDialog(in: app).buttons["OKButton"].waitForExistence(timeout: 5), "The replacement must ask for its own destination")
-        cancel.click()
+        nativeSaveDialog(in: app).buttons["CancelButton"].click()
     }
 
     func testReplacementSaveReportsWriteFailureAndKeepsEditedCanvas() throws {
