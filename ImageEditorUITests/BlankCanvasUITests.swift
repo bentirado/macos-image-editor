@@ -18,7 +18,7 @@ final class BlankCanvasUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Move Pixels"].value as? String, "Selected")
 
         app.typeKey("s", modifierFlags: .command)
-        XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(savePanel(in: app).buttons["OKButton"].waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(app.buttons["Select Background"].exists)
     }
@@ -34,7 +34,7 @@ final class BlankCanvasUITests: XCTestCase {
 
         let width = app.textFields["new-canvas-width"]
         let height = app.textFields["new-canvas-height"]
-        let create = app.buttons["Create"]
+        let create = activeSheet(in: app).buttons["Create"]
         app.typeKey("n", modifierFlags: .command)
         XCTAssertTrue(width.waitForExistence(timeout: 5))
         XCTAssertEqual(width.value as? String, "800")
@@ -43,13 +43,13 @@ final class BlankCanvasUITests: XCTestCase {
             replaceText(in: width, with: invalid)
             XCTAssertFalse(create.isEnabled, "Width \(invalid) must not enable Create")
         }
-        app.buttons["Cancel"].click()
+        activeSheet(in: app).buttons["Cancel"].click()
         XCTAssertTrue(previousLayer.exists)
 
         requestNewCanvas(in: app)
-        let discard = app.buttons["Discard"]
+        let discard = activeSheet(in: app).buttons["Discard"]
         XCTAssertTrue(discard.waitForExistence(timeout: 5))
-        app.buttons["Cancel"].click()
+        activeSheet(in: app).buttons["Cancel"].click()
         XCTAssertTrue(previousLayer.exists)
 
         requestNewCanvas(in: app)
@@ -66,9 +66,9 @@ final class BlankCanvasUITests: XCTestCase {
         let canvas = app.descendants(matching: .any)["image-canvas"]
 
         requestNewCanvas(in: app)
-        let discard = app.buttons["Discard"]
+        let discard = activeSheet(in: app).buttons["Discard"]
         XCTAssertTrue(discard.waitForExistence(timeout: 5), "A visible unsaved paste must prompt before New replaces it")
-        app.buttons["Cancel"].click()
+        activeSheet(in: app).buttons["Cancel"].click()
         XCTAssertEqual(canvas.value as? String, "x=399,y=299,width=2,height=2")
         XCTAssertEqual(app.buttons["Move Pixels"].value as? String, "Selected")
 
@@ -87,15 +87,15 @@ final class BlankCanvasUITests: XCTestCase {
         try assertCenteredPaste(in: app, atX: 399, y: 299)
 
         requestNewCanvas(in: app)
-        app.buttons["Save"].click()
-        let cancel = app.buttons["Cancel"]
+        activeSheet(in: app).buttons["Save"].click()
+        let cancel = activeSheet(in: app).buttons["Cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         cancel.click()
         XCTAssertTrue(app.buttons["Select Layer 2"].exists)
         XCTAssertEqual(app.descendants(matching: .any)["image-canvas"].value as? String, "x=399,y=299,width=2,height=2")
 
         requestNewCanvas(in: app)
-        app.buttons["Save"].click()
+        activeSheet(in: app).buttons["Save"].click()
         saveUntitledPNG(in: app, to: directory)
 
         let replacementInstalled = NSPredicate(format: "exists == false")
@@ -113,7 +113,7 @@ final class BlankCanvasUITests: XCTestCase {
 
         try assertCenteredPaste(in: app, atX: 36, y: 12)
         app.typeKey("s", modifierFlags: .command)
-        XCTAssertTrue(app.buttons["OKButton"].waitForExistence(timeout: 5), "The replacement must ask for its own destination")
+        XCTAssertTrue(nativeSaveDialog(in: app).buttons["OKButton"].waitForExistence(timeout: 5), "The replacement must ask for its own destination")
         cancel.click()
     }
 
@@ -128,9 +128,9 @@ final class BlankCanvasUITests: XCTestCase {
 
         app.buttons["Add Layer"].click()
         requestNewCanvas(in: app)
-        app.buttons["Save"].click()
+        activeSheet(in: app).buttons["Save"].click()
         XCTAssertTrue(app.staticTexts["Unable to Save PNG"].waitForExistence(timeout: 5))
-        app.buttons["OK"].click()
+        activeSheet(in: app).buttons["OK"].click()
         XCTAssertTrue(app.buttons["Select Layer 2"].exists)
         try assertCenteredPaste(in: app, atX: 399, y: 299)
     }
@@ -147,10 +147,10 @@ final class BlankCanvasUITests: XCTestCase {
         XCTAssertNotEqual(previousSelection, "No selection")
         try withClipboardPNG(width: 96, height: 12) {
             app.typeKey("v", modifierFlags: .command)
-            let expand = app.buttons["Expand Canvas"]
+            let expand = activeSheet(in: app).buttons["Expand Canvas"]
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
-            XCTAssertTrue(app.buttons["Keep Canvas Size"].exists)
-            app.buttons["Cancel"].click()
+            XCTAssertTrue(activeSheet(in: app).buttons["Keep Canvas Size"].exists)
+            activeSheet(in: app).buttons["Cancel"].click()
             XCTAssertEqual(canvas.value as? String, previousSelection)
             app.menuBars.menuBarItems["Edit"].click()
             XCTAssertFalse(app.menuItems["Undo"].isEnabled)
@@ -165,7 +165,7 @@ final class BlankCanvasUITests: XCTestCase {
             app.typeKey("z", modifierFlags: .command)
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(expand.waitForExistence(timeout: 5), "Undo expansion must restore the 74-pixel canvas")
-            app.buttons["Cancel"].click()
+            activeSheet(in: app).buttons["Cancel"].click()
         }
     }
 
@@ -178,7 +178,7 @@ final class BlankCanvasUITests: XCTestCase {
         let canvas = app.descendants(matching: .any)["image-canvas"]
         try withClipboardPNG(width: 96, height: 12) {
             app.typeKey("v", modifierFlags: .command)
-            let keep = app.buttons["Keep Canvas Size"]
+            let keep = activeSheet(in: app).buttons["Keep Canvas Size"]
             XCTAssertTrue(keep.waitForExistence(timeout: 5))
             keep.click()
             XCTAssertEqual(canvas.value as? String, "x=-11,y=7,width=96,height=12")
@@ -207,7 +207,7 @@ final class BlankCanvasUITests: XCTestCase {
         let canvas = app.descendants(matching: .any)["image-canvas"]
         try withLargeClipboardImage {
             app.typeKey("v", modifierFlags: .command)
-            let keep = app.buttons["Keep Canvas Size"]
+            let keep = activeSheet(in: app).buttons["Keep Canvas Size"]
             XCTAssertTrue(keep.waitForExistence(timeout: 5))
             keep.click()
             XCTAssertEqual(canvas.value as? String, "x=-200,y=-150,width=1200,height=900")
@@ -222,7 +222,7 @@ final class BlankCanvasUITests: XCTestCase {
         let canvas = app.descendants(matching: .any)["image-canvas"]
         try withLargeClipboardImage {
             app.typeKey("v", modifierFlags: .command)
-            let expand = app.buttons["Expand Canvas"]
+            let expand = activeSheet(in: app).buttons["Expand Canvas"]
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
             expand.click()
             XCTAssertEqual(canvas.value as? String, "x=0,y=0,width=1200,height=900")
@@ -239,7 +239,7 @@ final class BlankCanvasUITests: XCTestCase {
             XCTAssertGreaterThan(min(center.redComponent, center.greenComponent, center.blueComponent), 0.9)
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
-            app.buttons["Keep Canvas Size"].click()
+            activeSheet(in: app).buttons["Keep Canvas Size"].click()
             XCTAssertEqual(canvas.value as? String, "x=-200,y=-150,width=1200,height=900")
         }
     }
@@ -251,7 +251,7 @@ final class BlankCanvasUITests: XCTestCase {
         let canvas = app.descendants(matching: .any)["image-canvas"]
         try withLargeClipboardImage {
             app.typeKey("v", modifierFlags: .command)
-            let expand = app.buttons["Expand Canvas"]
+            let expand = activeSheet(in: app).buttons["Expand Canvas"]
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
             expand.click()
             XCTAssertEqual(canvas.value as? String, "x=0,y=0,width=1200,height=900")
@@ -267,7 +267,7 @@ final class BlankCanvasUITests: XCTestCase {
             app.typeKey("z", modifierFlags: .command)
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(expand.waitForExistence(timeout: 5), "Undo should restore the original 800 × 600 canvas")
-            app.buttons["Cancel"].click()
+            activeSheet(in: app).buttons["Cancel"].click()
         }
     }
 
@@ -325,10 +325,10 @@ final class BlankCanvasUITests: XCTestCase {
     }
 
     private func saveUntitledPNG(in app: XCUIApplication, to directory: URL) {
-        let savePanel = app.sheets.firstMatch
+        let savePanel = nativeSaveDialog(in: app)
         XCTAssertTrue(savePanel.waitForExistence(timeout: 5), app.debugDescription)
         app.typeKey("g", modifierFlags: [.command, .shift])
-        let goToFolder = app.sheets.element(boundBy: 1)
+        let goToFolder = app.sheets.firstMatch
         XCTAssertTrue(goToFolder.waitForExistence(timeout: 5), app.debugDescription)
         app.typeText(directory.path)
         app.typeKey(.return, modifierFlags: [])
@@ -356,7 +356,7 @@ final class BlankCanvasUITests: XCTestCase {
         app.typeKey("n", modifierFlags: .command)
         replaceText(in: app.textFields["new-canvas-width"], with: "74")
         replaceText(in: app.textFields["new-canvas-height"], with: "26")
-        app.buttons["Create"].click()
+        activeSheet(in: app).buttons["Create"].click()
     }
 
     private func launchEditor() -> XCUIApplication {
@@ -366,6 +366,16 @@ final class BlankCanvasUITests: XCTestCase {
         app.launch()
         app.activate()
         return app
+    }
+
+    /// Returns the active SwiftUI sheet or alert, avoiding duplicate Touch Bar button labels.
+    private func activeSheet(in app: XCUIApplication) -> XCUIElement {
+        app.sheets.firstMatch
+    }
+
+    /// Returns the native save dialog, whose Save button can share a title with Touch Bar controls.
+    private func nativeSaveDialog(in app: XCUIApplication) -> XCUIElement {
+        app.dialogs["save-panel"]
     }
 
     private func replaceText(in field: XCUIElement, with text: String) {
