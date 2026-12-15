@@ -236,6 +236,79 @@ final class LayerStackTests: XCTestCase {
         )
     }
 
+    /// Alpha-first RGB pixels retain their channel order and source-over values in a layer composite.
+    func testCompositingAlphaFirstPremultipliedRGBPreservesColorsAndAlpha() throws {
+        let source = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 1,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bitmapFormat: [.alphaFirst], bytesPerRow: 0, bitsPerPixel: 32
+        ))
+        let sourceData = try XCTUnwrap(source.bitmapData)
+        let sourceSamples: [UInt8] = [255, 204, 51, 102, 128, 102, 26, 51, 0, 0, 0, 0, 64, 0, 64, 0]
+        sourceSamples.withUnsafeBufferPointer { samples in
+            if let base = samples.baseAddress { sourceData.update(from: base, count: samples.count) }
+        }
+        let image = NSImage(size: NSSize(width: 4, height: 1))
+        image.addRepresentation(source)
+        let editable = try XCTUnwrap(EditableImage(document: ImageDocument(image: image, sourceURL: nil)))
+        let top = try XCTUnwrap(editable.layers.first)
+        let bottom = editable.addLayer(name: "Blue background")
+        let bottomData = try XCTUnwrap(bottom.bitmap.bitmapData)
+        let background: [UInt8] = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0]
+        background.withUnsafeBufferPointer { samples in
+            if let base = samples.baseAddress { bottomData.update(from: base, count: samples.count) }
+        }
+        XCTAssertTrue(editable.moveLayer(id: bottom.id, toIndex: 0))
+        XCTAssertEqual(editable.layers.map(\.id), [bottom.id, top.id])
+
+        let composite = try XCTUnwrap(editable.compositedBitmap())
+        let result = try XCTUnwrap(composite.bitmapData)
+        let expected: [[Int]] = [[204, 51, 102, 255], [102, 26, 178, 255], [0, 0, 255, 255], [0, 255, 0, 64]]
+        for (x, pixel) in expected.enumerated() {
+            for channel in 0..<4 {
+                XCTAssertEqual(Int(result[x * 4 + channel]), pixel[channel], accuracy: 2,
+                               "Pixel \(x), channel \(channel)")
+            }
+        }
+    }
+
+    /// Straight alpha-first RGB samples are blended once, including over transparent pixels.
+    func testCompositingAlphaFirstNonpremultipliedRGBPreservesColorsAndAlpha() throws {
+        let source = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 1,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bitmapFormat: [.alphaFirst, .alphaNonpremultiplied],
+            bytesPerRow: 0, bitsPerPixel: 32
+        ))
+        let sourceData = try XCTUnwrap(source.bitmapData)
+        let sourceSamples: [UInt8] = [255, 204, 51, 102, 128, 204, 51, 102, 0, 204, 51, 102, 64, 0, 255, 0]
+        sourceSamples.withUnsafeBufferPointer { samples in
+            if let base = samples.baseAddress { sourceData.update(from: base, count: samples.count) }
+        }
+        let image = NSImage(size: NSSize(width: 4, height: 1))
+        image.addRepresentation(source)
+        let editable = try XCTUnwrap(EditableImage(document: ImageDocument(image: image, sourceURL: nil)))
+        let top = try XCTUnwrap(editable.layers.first)
+        let bottom = editable.addLayer(name: "Blue background")
+        let bottomData = try XCTUnwrap(bottom.bitmap.bitmapData)
+        let background: [UInt8] = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0]
+        background.withUnsafeBufferPointer { samples in
+            if let base = samples.baseAddress { bottomData.update(from: base, count: samples.count) }
+        }
+        XCTAssertTrue(editable.moveLayer(id: bottom.id, toIndex: 0))
+        XCTAssertEqual(editable.layers.map(\.id), [bottom.id, top.id])
+
+        let composite = try XCTUnwrap(editable.compositedBitmap())
+        let result = try XCTUnwrap(composite.bitmapData)
+        let expected: [[Int]] = [[204, 51, 102, 255], [102, 26, 178, 255], [0, 0, 255, 255], [0, 255, 0, 64]]
+        for (x, pixel) in expected.enumerated() {
+            for channel in 0..<4 {
+                XCTAssertEqual(Int(result[x * 4 + channel]), pixel[channel], accuracy: 2,
+                               "Pixel \(x), channel \(channel)")
+            }
+        }
+    }
+
     /// PNG export preserves source-over RGB and alpha values for a translucent layer.
     func testPNGExportPreservesTranslucentSourceOverPixelSamples() throws {
         let editableImage = try makeEditableImage(width: 1, height: 1)

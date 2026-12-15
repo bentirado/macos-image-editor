@@ -649,8 +649,10 @@ final class EditableImage {
               source.samplesPerPixel == (source.hasAlpha ? 4 : 3),
               source.bitsPerPixel == 24 || source.bitsPerPixel == 32,
               (source.hasAlpha
-                  ? (!source.bitmapFormat.contains(.alphaFirst)
-                      && (source.bitmapFormat.isEmpty || source.bitmapFormat == [.alphaNonpremultiplied]))
+                  ? (source.bitmapFormat.isEmpty
+                      || source.bitmapFormat == [.alphaNonpremultiplied]
+                      || source.bitmapFormat == [.alphaFirst]
+                      || source.bitmapFormat == [.alphaFirst, .alphaNonpremultiplied])
                   : source.bitmapFormat.isEmpty),
               destination.bitsPerSample == 8,
               destination.samplesPerPixel == 4,
@@ -675,7 +677,7 @@ final class EditableImage {
         var sourceARGB = [UInt8](repeating: 0, count: tileByteCount)
         var destinationARGB = [UInt8](repeating: 0, count: tileByteCount)
         let vImageFlags = vImage_Flags(kvImageDoNotTile)
-        let rgbaToARGB: [UInt8] = [3, 0, 1, 2]
+        let sourceToARGB: [UInt8] = source.bitmapFormat.contains(.alphaFirst) ? [0, 1, 2, 3] : [3, 0, 1, 2]
         let destinationToARGB: [UInt8] = [3, 0, 1, 2]
         let argbToDestination: [UInt8] = [1, 2, 3, 0]
 
@@ -717,7 +719,7 @@ final class EditableImage {
                     )
 
                     if source.samplesPerPixel == 4 {
-                        let converted = rgbaToARGB.withUnsafeBufferPointer { map -> Bool in
+                        let converted = sourceToARGB.withUnsafeBufferPointer { map -> Bool in
                             guard let mapAddress = map.baseAddress else { return false }
                             return vImagePermuteChannels_ARGB8888(
                                 &tileSourceBuffer,
@@ -727,7 +729,8 @@ final class EditableImage {
                             ) == kvImageNoError
                         }
                         guard converted else { return false }
-                        if source.bitmapFormat.isEmpty,
+                        // vImageAlphaBlend expects straight alpha regardless of channel order.
+                        if !source.bitmapFormat.contains(.alphaNonpremultiplied),
                            vImageUnpremultiplyData_ARGB8888(
                             &tileSourceScratch,
                             &tileSourceScratch,
