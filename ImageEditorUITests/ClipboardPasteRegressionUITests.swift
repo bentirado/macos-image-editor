@@ -89,6 +89,246 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         XCTAssertEqual(bounds.y + bounds.height, sourceSelection.height)
     }
 
+    /// A click in the canvas view's margin commits a paste covering the entire displayed image.
+    func testClickingCanvasMarginCommitsFullCanvasPasteWithoutCreatingSelection() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = try editorWindow(in: app)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        createFullCanvasFloatingPaste(in: app, canvas: canvas, window: window, cutSource: true)
+
+        let pastedRedPixels = redDominantPixelCount(
+            in: window.screenshot(), canvasFrame: canvas.frame, windowFrame: window.frame
+        )
+        XCTAssertGreaterThan(pastedRedPixels, 0, "The floating paste should contain the cut pixels")
+
+        let displayedImage = fittedImageRect(in: canvas.frame)
+        let marginPoint = canvasMarginPoint(in: canvas.frame, outside: displayedImage)
+        canvasCoordinate(marginPoint, in: canvas).click()
+
+        XCTAssertEqual(canvas.value as? String, "No selection",
+                       "A margin click should commit the paste without leaving a degenerate selection")
+        let committedRedPixels = redDominantPixelCount(
+            in: window.screenshot(), canvasFrame: canvas.frame, windowFrame: window.frame
+        )
+        XCTAssertGreaterThan(committedRedPixels, 0, "The pasted pixels should remain visible after committing")
+
+        canvas.typeKey("z", modifierFlags: .command)
+        let undoneRedPixels = redDominantPixelCount(
+            in: window.screenshot(), canvasFrame: canvas.frame, windowFrame: window.frame
+        )
+        XCTAssertEqual(undoneRedPixels, 0, "Undo should remove the committed paste, leaving the cut source clear")
+
+        canvas.typeKey("z", modifierFlags: [.command, .shift])
+        let redoneRedPixels = redDominantPixelCount(
+            in: window.screenshot(), canvasFrame: canvas.frame, windowFrame: window.frame
+        )
+        XCTAssertGreaterThan(redoneRedPixels, 0, "Redo should restore the committed paste")
+    }
+
+    /// A drag from the canvas view's margin commits a full-canvas paste and starts a clamped selection.
+    func testDraggingFromCanvasMarginAfterFullCanvasPasteStartsSelectionAtImageEdge() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = try editorWindow(in: app)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        createFullCanvasFloatingPaste(in: app, canvas: canvas, window: window)
+
+        let displayedImage = fittedImageRect(in: canvas.frame)
+        let marginPoint = canvasMarginPoint(in: canvas.frame, outside: displayedImage)
+        let imagePoint = CGPoint(
+            x: displayedImage.minX + displayedImage.width * 0.75,
+            y: displayedImage.minY + displayedImage.height * 0.75
+        )
+        canvasCoordinate(marginPoint, in: canvas).click(
+            forDuration: 0.1,
+            thenDragTo: canvasCoordinate(imagePoint, in: canvas)
+        )
+
+        let selection = try selectionBounds(on: canvas)
+        XCTAssertGreaterThan(selection.width, 0)
+        XCTAssertGreaterThan(selection.height, 0)
+        XCTAssertLessThan(selection.width, 256)
+        XCTAssertLessThan(selection.height, 256)
+        XCTAssertTrue(
+            selection.x == 0 || selection.y == 0
+                || selection.x + selection.width == 256
+                || selection.y + selection.height == 256,
+            "The drag should begin at the nearest image edge, got \(selection)"
+        )
+    }
+
+    /// A click in the canvas view's letterbox margin clears a regular image selection.
+    func testClickingCanvasMarginClearsRegularSelection() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = try editorWindow(in: app)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Fit"].click()
+        dragImagePoint(20, 40, to: 80, 100, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=60,height=60", on: canvas)
+
+        let displayedImage = fittedImageRect(in: canvas.frame)
+        let marginPoint = canvasMarginPoint(in: canvas.frame, outside: displayedImage)
+        canvasCoordinate(marginPoint, in: canvas).click()
+
+        XCTAssertEqual(canvas.value as? String, "No selection",
+                       "Clicking the letterbox margin should clear a regular selection")
+    }
+
+    /// The visible half of a resize handle remains draggable when it lies in the letterbox.
+    func testDraggingOuterHalfOfCanvasEdgeHandleResizesSelection() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = try editorWindow(in: app)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Fit"].click()
+        dragImagePoint(0, 0, to: 256, 256, in: canvas, window: window)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+
+        let image = fittedImageRect(in: canvas.frame)
+        let scale = image.width / 256
+        // Choose the side with the most room for a pointer just outside its image edge.
+        let candidates = [
+            (image.minX - canvas.frame.minX, CGPoint(x: image.minX - 2, y: image.minY + 2), true),
+            (image.minY - canvas.frame.minY, CGPoint(x: image.minX + 2, y: image.minY - 2), true),
+            (canvas.frame.maxX - image.maxX, CGPoint(x: image.maxX + 2, y: image.maxY - 2), false),
+            (canvas.frame.maxY - image.maxY, CGPoint(x: image.maxX - 2, y: image.maxY + 2), false)
+        ]
+        let side = try XCTUnwrap(candidates.max(by: { $0.0 < $1.0 }))
+        XCTAssertGreaterThan(side.0, 4, "The fitted image needs a visible margin for this test")
+        let destination = side.2
+            ? CGPoint(x: image.minX + 64 * scale, y: image.minY + 64 * scale)
+            : CGPoint(x: image.maxX - 64 * scale, y: image.maxY - 64 * scale)
+        canvasCoordinate(side.1, in: canvas).click(
+            forDuration: 0.1, thenDragTo: canvasCoordinate(destination, in: canvas)
+        )
+
+        let selection = try selectionBounds(on: canvas)
+        XCTAssertGreaterThan(selection.width, 0)
+        XCTAssertGreaterThan(selection.height, 0)
+        XCTAssertLessThan(selection.width, 256)
+        XCTAssertLessThan(selection.height, 256)
+        if side.2 {
+            XCTAssertEqual(selection.x + selection.width, 256)
+            XCTAssertEqual(selection.y + selection.height, 256)
+        } else {
+            XCTAssertEqual(selection.x, 0)
+            XCTAssertEqual(selection.y, 0)
+        }
+    }
+
+    private func editorWindow(in app: XCUIApplication) throws -> XCUIElement {
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        return window
+    }
+
+    private func createFullCanvasFloatingPaste(
+        in app: XCUIApplication,
+        canvas: XCUIElement,
+        window: XCUIElement,
+        cutSource: Bool = false
+    ) {
+        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 5))
+        app.buttons["Fit"].click()
+        dragImagePoint(0, 0, to: 256, 256, in: canvas, window: window)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+
+        canvas.typeKey(cutSource ? "x" : "c", modifierFlags: .command)
+        canvas.typeKey("v", modifierFlags: .command)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+        let movePixels = app.buttons["Move Pixels"]
+        let select = app.buttons["Select"]
+        XCTAssertEqual(movePixels.value as? String, "Selected",
+                       "Pasting should activate Move Pixels for the floating paste")
+        XCTAssertEqual(select.value as? String, "Not selected")
+
+        select.click()
+
+        XCTAssertEqual(select.value as? String, "Selected",
+                       "Clicking Select should activate the selection tool")
+        XCTAssertEqual(movePixels.value as? String, "Not selected")
+    }
+
+    private func fittedImageRect(in canvasFrame: CGRect) -> CGRect {
+        let scale = min(canvasFrame.width / 256, canvasFrame.height / 256, 1)
+        let width = 256 * scale
+        let height = 256 * scale
+        return CGRect(
+            x: canvasFrame.midX - width / 2,
+            y: canvasFrame.midY - height / 2,
+            width: width,
+            height: height
+        )
+    }
+
+    /// Chooses a point in the largest available letterbox margin around the displayed image.
+    private func canvasMarginPoint(in canvasFrame: CGRect, outside imageRect: CGRect) -> CGPoint {
+        let candidates = [
+            (CGPoint(x: (canvasFrame.minX + imageRect.minX) / 2, y: imageRect.midY), imageRect.minX - canvasFrame.minX),
+            (CGPoint(x: (imageRect.maxX + canvasFrame.maxX) / 2, y: imageRect.midY), canvasFrame.maxX - imageRect.maxX),
+            (CGPoint(x: imageRect.midX, y: (canvasFrame.minY + imageRect.minY) / 2), imageRect.minY - canvasFrame.minY),
+            (CGPoint(x: imageRect.midX, y: (imageRect.maxY + canvasFrame.maxY) / 2), canvasFrame.maxY - imageRect.maxY)
+        ]
+        guard let margin = candidates.max(by: { $0.1 < $1.1 }), margin.1 > 12 else {
+            XCTFail("Expected a visible margin around the fitted image; canvas=\(canvasFrame), image=\(imageRect)")
+            return CGPoint(x: canvasFrame.minX + 1, y: canvasFrame.minY + 1)
+        }
+        return margin.0
+    }
+
+    private func canvasCoordinate(
+        _ point: CGPoint,
+        in canvas: XCUIElement
+    ) -> XCUICoordinate {
+        let canvasFrame = canvas.frame
+        return canvas.coordinate(withNormalizedOffset: CGVector(
+            dx: (point.x - canvasFrame.minX) / canvasFrame.width,
+            dy: (point.y - canvasFrame.minY) / canvasFrame.height
+        ))
+    }
+
     private struct Fixture {
         let directory: URL
         let url: URL

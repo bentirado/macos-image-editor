@@ -121,6 +121,14 @@ final class ImageCanvasView: NSView {
         notifySelectionValueChanged()
     }
 
+    /// Clears the visible outline after committing a floating edit, whose commit
+    /// publishes a selection snapshot for undo/redo restoration.
+    private func clearSelectionAfterCommittingFloatingEdit() {
+        clearSelection()
+        lastAppliedSelectionRestoreVersion = editableImage?.selectionRestoreVersion
+            ?? lastAppliedSelectionRestoreVersion
+    }
+
     private var draggedPixels: FloatingPixelSession? {
         guard case let .transformPixels(_, _, _, _, session) = dragOperation else { return nil }
         return session
@@ -377,13 +385,31 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        guard let imagePoint = geometry.imagePoint(fromCanvasPoint: canvasPoint) else { return }
+        let imagePoint: CGPoint?
+        if let pointInImage = geometry.imagePoint(fromCanvasPoint: canvasPoint) {
+            imagePoint = pointInImage
+        } else if editableImage?.floatingPixelPaste != nil || floatingPixelMove != nil {
+            // A margin click should settle a floating edit even when it covers the whole image.
+            imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint)
+        } else if let selection = selectionManager.selection,
+                  resizeCorner(at: canvasPoint, for: selection, using: geometry) != nil {
+            // Handle halves can extend into the margin. Start at the image edge so
+            // the clamped drag coordinates produce a consistent resize delta.
+            imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint)
+        } else {
+            if selectionManager.selection != nil {
+                clearSelection()
+                needsDisplay = true
+            }
+            return
+        }
+        guard let imagePoint else { return }
 
         if editableImage?.floatingPixelPaste != nil {
             guard editableImage?.commitFloatingPixelPaste() == true else {
                 return
             }
-            clearSelection()
+            clearSelectionAfterCommittingFloatingEdit()
             dragOperation = .create(startPoint: imagePoint)
             needsDisplay = true
             return
@@ -393,7 +419,7 @@ final class ImageCanvasView: NSView {
             guard editableImage?.commitFloatingPixelMove() == true else {
                 return
             }
-            clearSelection()
+            clearSelectionAfterCommittingFloatingEdit()
             dragOperation = .create(startPoint: imagePoint)
             needsDisplay = true
             return
