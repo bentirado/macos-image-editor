@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var rememberedSaveDestination: URL?
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
+    @State private var selectAllRequest = 0
     @State private var documentError: (title: String, message: String)?
     @State private var layerToRename: UUID?
     @State private var layerNameDraft = ""
@@ -107,6 +108,7 @@ struct ContentView: View {
                     editableImage: editableImage,
                     tool: canvasTool,
                     viewport: canvasViewport,
+                    selectAllRequest: selectAllRequest,
                     onSelectionChange: { canvasSelection = $0 }
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -196,12 +198,14 @@ struct ContentView: View {
         .focusedSceneValue(\.saveAsAction, { savePNG(isSaveAs: true) })
         .focusedSceneValue(
             \.clipboardEditingActions,
-            showsNewCanvasSheet ? nil : ClipboardEditingActions(
+            showsNewCanvasSheet || layerToRename != nil ? nil : ClipboardEditingActions(
                 copy: { copySelectionToClipboard() },
                 cut: { cutSelectionToClipboard() },
                 paste: { pasteFromClipboard() },
+                selectAll: { selectEntireImage() },
                 canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
-                canCut: editableImage?.canCopyPixels(in: canvasSelection) == true
+                canCut: editableImage?.canCopyPixels(in: canvasSelection) == true,
+                canSelectAll: editableImage != nil && canvasTool == .selection
             )
         )
         .task {
@@ -464,6 +468,15 @@ struct ContentView: View {
             return false
         }
         return editableImage.cutPixels(in: canvasSelection) != nil
+    }
+
+    /// Settles any floating edit before replacing its outline with the full canvas.
+    private func selectEntireImage() {
+        guard canvasTool == .selection, let editableImage,
+              !(editableImage.floatingPixelMove != nil && editableImage.floatingPixelPaste != nil) else { return }
+        if editableImage.floatingPixelMove != nil, !editableImage.commitFloatingPixelMove() { return }
+        if editableImage.floatingPixelPaste != nil, !editableImage.commitFloatingPixelPaste() { return }
+        selectAllRequest += 1
     }
 
     /// Retains the clipboard snapshot until the user chooses how to place an oversized image.

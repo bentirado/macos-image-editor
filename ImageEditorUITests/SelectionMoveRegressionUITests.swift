@@ -76,6 +76,132 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         }
     }
 
+    /// Select All replaces the current outline with the full image only in Select mode.
+    func testSelectAllShortcutSelectsEntireImageInSelectTool() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        let select = app.buttons["Select"]
+        let move = app.buttons["Move Pixels"]
+        select.click()
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+
+        move.click()
+        canvas.typeKey("a", modifierFlags: .command)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        assertToolSelection(move, otherTool: select)
+
+        select.click()
+        canvas.typeKey("a", modifierFlags: .command)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+        assertToolSelection(select, otherTool: move)
+        canvas.typeKey("a", modifierFlags: .command)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+    }
+
+    /// The canvas shortcut leaves native Select All available in text fields.
+    func testSelectAllShortcutInNewCanvasFieldSelectsText() throws {
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+
+        app.typeKey("n", modifierFlags: .command)
+        let width = app.textFields["new-canvas-width"]
+        XCTAssertTrue(width.waitForExistence(timeout: 5), app.debugDescription)
+        width.click()
+        width.typeKey("a", modifierFlags: .command)
+        width.typeText("1234")
+        XCTAssertEqual(width.value as? String, "1234")
+    }
+
+    /// Select All commits a floating paste so its pixels remain undoable and redoable.
+    func testSelectAllCommitsFloatingPasteBeforeReplacingOutline() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        canvas.typeKey("c", modifierFlags: .command)
+        canvas.typeKey("v", modifierFlags: .command)
+        assertSelection("x=113,y=113,width=30,height=30", on: canvas)
+        app.buttons["Select"].click()
+        canvas.typeKey("a", modifierFlags: .command)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (128, 128), absentAt: (205, 190))
+
+        canvas.typeKey("z", modifierFlags: .command)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (128, 128))
+        canvas.typeKey("z", modifierFlags: [.command, .shift])
+        try assertRedPixels(on: canvas, presentAt: (128, 128), absentAt: (205, 190))
+    }
+
+    /// Select All commits a floating move before replacing its outline.
+    func testSelectAllCommitsFloatingMoveBeforeReplacingOutline() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5), app.debugDescription)
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        app.buttons["Move Pixels"].click()
+        dragImagePoint(35, 55, to: 155, 55, in: canvas, window: window)
+        assertSelection("x=140,y=40,width=30,height=30", on: canvas)
+        app.buttons["Select"].click()
+        canvas.typeKey("a", modifierFlags: .command)
+        assertSelection("x=0,y=0,width=256,height=256", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (155, 55), absentAt: (35, 55))
+
+        canvas.typeKey("z", modifierFlags: .command)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (155, 55))
+        canvas.typeKey("z", modifierFlags: [.command, .shift])
+        try assertRedPixels(on: canvas, presentAt: (155, 55), absentAt: (35, 55))
+    }
+
     /// Verifies a moved region can be followed by a new selection and move.
     func testCanSelectAndMoveAnotherRegionAfterMovingFirstRegion() throws {
         let fixture = try makeFixture()

@@ -52,8 +52,10 @@ struct ClipboardEditingActions {
     let copy: () -> Bool
     let cut: () -> Bool
     let paste: () -> Void
+    let selectAll: () -> Void
     let canCopy: Bool
     let canCut: Bool
+    let canSelectAll: Bool
 }
 
 extension FocusedValues {
@@ -130,6 +132,10 @@ private struct ClipboardCommands: Commands {
                 Button("Paste", action: actions.paste)
                     .keyboardShortcut("v", modifiers: .command)
                     .disabled(editableImage == nil)
+
+                Button("Select All", action: actions.selectAll)
+                    .keyboardShortcut("a", modifiers: .command)
+                    .disabled(!actions.canSelectAll)
             }
         }
     }

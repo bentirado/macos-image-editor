@@ -129,6 +129,22 @@ final class ImageCanvasView: NSView {
             ?? lastAppliedSelectionRestoreVersion
     }
 
+    /// Replaces the outline with the full image after any floating edit has been settled.
+    func selectEntireImage() {
+        guard tool == .selection, let editableImage else { return }
+
+        // Committing publishes an outline for history. The new selection supersedes it.
+        lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
+        dragOperation = nil
+        selectionManager.createSelection(
+            x: 0, y: 0,
+            width: Double(editableImage.bitmap.pixelsWide),
+            height: Double(editableImage.bitmap.pixelsHigh)
+        )
+        notifySelectionValueChanged()
+        needsDisplay = true
+    }
+
     private var draggedPixels: FloatingPixelSession? {
         guard case let .transformPixels(_, _, _, _, session) = dragOperation else { return nil }
         return session

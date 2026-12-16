@@ -13,7 +13,21 @@ struct ImageCanvas: NSViewRepresentable {
     let editableImage: EditableImage?
     let tool: CanvasTool
     let viewport: CanvasViewport
+    let selectAllRequest: Int
     let onSelectionChange: (Selection?) -> Void
+
+    /// Tracks menu requests independently for each canvas view.
+    final class Coordinator {
+        var lastSelectAllRequest: Int
+
+        init(selectAllRequest: Int) {
+            lastSelectAllRequest = selectAllRequest
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selectAllRequest: selectAllRequest)
+    }
 
     /// Returns dimensions for the image currently displayed, including edits such as crop.
     static func displayPixelSize(document: ImageDocument?, editableImage: EditableImage?) -> CGSize? {
@@ -32,6 +46,10 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.onSelectionChange = onSelectionChange
         nsView.applySelectionRestoreIfNeeded()
         nsView.tool = tool
+        if context.coordinator.lastSelectAllRequest != selectAllRequest {
+            context.coordinator.lastSelectAllRequest = selectAllRequest
+            nsView.selectEntireImage()
+        }
     }
     
 }
