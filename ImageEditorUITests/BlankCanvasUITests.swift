@@ -5,6 +5,46 @@ import XCTest
 @MainActor
 final class BlankCanvasUITests: XCTestCase {
 
+    /// The resize dialog starts at the current dimensions and changes the existing canvas.
+    func testResizeCanvasValidatesDimensionsAndCanUndo() throws {
+        let app = launchEditor()
+        defer { app.terminate() }
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+
+        func showResizeDialog() {
+            app.menuBars.menuBarItems["Image"].click()
+            app.menuItems["Resize Canvas…"].click()
+        }
+
+        showResizeDialog()
+        let width = app.textFields["resize-canvas-width"]
+        let height = app.textFields["resize-canvas-height"]
+        let resize = activeSheet(in: app).buttons["Resize"]
+        XCTAssertTrue(width.waitForExistence(timeout: 5))
+        XCTAssertEqual(width.value as? String, "800")
+        XCTAssertEqual(height.value as? String, "600")
+        replaceText(in: width, with: "0")
+        XCTAssertFalse(resize.isEnabled)
+        activeSheet(in: app).buttons["Cancel"].click()
+
+        showResizeDialog()
+        XCTAssertTrue(width.waitForExistence(timeout: 5))
+        replaceText(in: width, with: "900")
+        replaceText(in: height, with: "650")
+        resize.click()
+        canvas.typeKey("a", modifierFlags: .command)
+        let expanded = NSPredicate(format: "value == %@", "x=0,y=0,width=900,height=650")
+        expectation(for: expanded, evaluatedWith: canvas)
+        waitForExpectations(timeout: 5)
+
+        canvas.typeKey("z", modifierFlags: .command)
+        canvas.typeKey("a", modifierFlags: .command)
+        let original = NSPredicate(format: "value == %@", "x=0,y=0,width=800,height=600")
+        expectation(for: original, evaluatedWith: canvas)
+        waitForExpectations(timeout: 5)
+    }
+
 
     func testLaunchAcceptsClipboardPixelsOnDefaultCanvasAndFirstSaveAsksForDestination() throws {
         let app = launchEditor()

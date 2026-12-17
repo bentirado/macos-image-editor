@@ -515,6 +515,13 @@ final class EditableImage {
                     originalOpaqueBitmap: nil,
                     beforeStateToken: token, afterStateToken: token
                 ))
+            case let .resize(resize):
+                history.recordResize(CanvasResizeRecord(
+                    id: resize.id, original: resize.original, offset: resize.offset,
+                    width: resize.width, height: resize.height, previousBitmap: nil,
+                    removedRegions: [],
+                    beforeStateToken: token, afterStateToken: token
+                ))
             default: break
             }
         }
@@ -1305,6 +1312,7 @@ final class EditableImage {
             publishSelectionRestore(for: move.sourceRectangle)
         case let .crop(crop): return undoDocumentCrop(using: crop)
         case let .expansion(record): return restoreExpansion(record, undo: true)
+        case let .resize(record): return restoreResize(record, undo: true)
         case let .cut(cut):
             guard copyPixelRegion(from: cut.pixels, toX: cut.rectangle.x, y: cut.rectangle.y) else { return false }
             committedStateToken = cut.beforeStateToken
@@ -1378,6 +1386,8 @@ final class EditableImage {
             return redoDocumentCrop(using: crop)
         case let .expansion(record):
             return restoreExpansion(record, undo: false)
+        case let .resize(record):
+            return restoreResize(record, undo: false)
         case let .cut(cut):
             guard clearPixelRegion(cut.rectangle) else { return false }
             committedStateToken = cut.afterStateToken
@@ -1475,6 +1485,147 @@ final class EditableImage {
             layer.state.bitmap = croppedBitmap
             layer.state.committedStateToken = record.afterStateToken
             layer.state.pixelMoveHistory.didRedo()
+            refreshImageWrapper(for: layer)
+        }
+        publishSelectionClear()
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
+    /// Changes the canvas dimensions around the center of every layer without scaling pixels.
+    /// New space is transparent. When an axis shrinks, the outer pixels are retained for Undo.
+    @discardableResult
+    func resizeCanvas(width: Int, height: Int) -> Bool {
+        let oldWidth = bitmap.pixelsWide
+        let oldHeight = bitmap.pixelsHigh
+        guard ImageDocument.canCreateBlank(width: width, height: height),
+              width != oldWidth || height != oldHeight,
+              commitFloatingEditForActiveLayer() else { return false }
+
+        if width >= oldWidth, height >= oldHeight {
+            guard expandCanvas(width: width, height: height) else { return false }
+            publishSelectionClear()
+            return true
+        }
+
+        // Split odd differences toward the right and bottom, as with paste expansion.
+        let offset = PixelOffset(x: (width - oldWidth) / 2, y: (height - oldHeight) / 2)
+        let retained = retainedSourceRectangle(fromWidth: oldWidth, height: oldHeight,
+                                               toWidth: width, height: height, offset: offset)
+        let id = UUID()
+        var prepared: [(EditableLayer, NSBitmapImageRep, CanvasResizeRecord)] = []
+        for layer in layers {
+            let original = layer.bitmap
+            guard let resized = resizedBitmap(from: original, width: width, height: height, offset: offset) else {
+                return false
+            }
+            var removedRegions: [CanvasResizeRemovedRegion] = []
+            if original.hasAlpha {
+                // Keep only discarded strips. The retained center can be reconstructed from the resized layer.
+                let rectangles = [
+                    PixelRectangle(x: 0, y: 0, width: oldWidth, height: retained.y),
+                    PixelRectangle(x: 0, y: retained.maxY, width: oldWidth, height: oldHeight - retained.maxY),
+                    PixelRectangle(x: 0, y: retained.y, width: retained.x, height: retained.height),
+                    PixelRectangle(x: retained.maxX, y: retained.y, width: oldWidth - retained.maxX, height: retained.height)
+                ]
+                for rectangle in rectangles where rectangle.width > 0 && rectangle.height > 0 {
+                    guard let pixels = makePixelRegion(from: original, rectangle: rectangle) else { return false }
+                    removedRegions.append(CanvasResizeRemovedRegion(rectangle: rectangle, pixels: pixels))
+                }
+            }
+            let record = CanvasResizeRecord(
+                id: id, original: PixelCanvasGeometry(bitmap: original), offset: offset,
+                width: width, height: height, previousBitmap: original.hasAlpha ? nil : original,
+                removedRegions: removedRegions,
+                beforeStateToken: layer.state.committedStateToken, afterStateToken: UUID()
+            )
+            prepared.append((layer, resized, record))
+        }
+        for (layer, resized, record) in prepared {
+            layer.state.pixelMoveHistory.recordResize(record)
+            layer.state.bitmap = resized
+            layer.state.committedStateToken = record.afterStateToken
+            refreshImageWrapper(for: layer)
+        }
+        recordDocumentAction(.canvasEdit(activeLayer.id))
+        publishSelectionClear()
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
+    /// Returns the original image area that remains visible after applying the offset.
+    private func retainedSourceRectangle(
+        fromWidth: Int, height fromHeight: Int, toWidth: Int, height toHeight: Int, offset: PixelOffset
+    ) -> PixelRectangle {
+        let x = max(0, -offset.x)
+        let y = max(0, -offset.y)
+        return PixelRectangle(x: x, y: y,
+                              width: min(fromWidth - x, toWidth - max(0, offset.x)),
+                              height: min(fromHeight - y, toHeight - max(0, offset.y)))
+    }
+
+    /// Copies the overlapping rectangle at the given offset, clearing all uncovered pixels.
+    private func resizedBitmap(
+        from original: NSBitmapImageRep, width: Int, height: Int, offset: PixelOffset
+    ) -> NSBitmapImageRep? {
+        let sourceX = max(0, -offset.x)
+        let sourceY = max(0, -offset.y)
+        let destinationX = max(0, offset.x)
+        let destinationY = max(0, offset.y)
+        let copyWidth = min(original.pixelsWide - sourceX, width - destinationX)
+        let copyHeight = min(original.pixelsHigh - sourceY, height - destinationY)
+        guard copyWidth > 0, copyHeight > 0,
+              let region = makePixelRegion(from: original, rectangle: PixelRectangle(
+                x: sourceX, y: sourceY, width: copyWidth, height: copyHeight
+              )),
+              let resized = paddedBitmap(from: region, width: width, height: height,
+                                        originalOffset: PixelOffset(x: destinationX, y: destinationY)) else {
+            return nil
+        }
+        resized.size = CGSize(width: original.size.width * CGFloat(width) / CGFloat(original.pixelsWide),
+                              height: original.size.height * CGFloat(height) / CGFloat(original.pixelsHigh))
+        return resized
+    }
+
+    /// Restores all layers together. Layers created after the resize reconstruct their prior clear area.
+    private func restoreResize(_ resize: CanvasResizeRecord, undo: Bool) -> Bool {
+        var prepared: [(EditableLayer, CanvasResizeRecord, NSBitmapImageRep)] = []
+        for layer in layers {
+            let history = layer.state.pixelMoveHistory
+            guard case let .resize(record)? = undo ? history.nextUndo : history.nextRedo,
+                  record.id == resize.id else { return false }
+            let restored: NSBitmapImageRep?
+            if undo, let previous = record.previousBitmap {
+                restored = Self.makeBitmapCopy(from: previous)
+            } else if undo {
+                restored = resizedBitmap(from: layer.bitmap, width: record.original.pixelWidth,
+                                         height: record.original.pixelHeight,
+                                         offset: PixelOffset(x: -record.offset.x, y: -record.offset.y))
+            } else {
+                restored = resizedBitmap(from: layer.bitmap, width: record.width, height: record.height,
+                                         offset: record.offset)
+            }
+            guard let restored else { return false }
+            if undo {
+                for region in record.removedRegions {
+                    guard Self.copyPixelRegion(from: region.pixels, to: restored,
+                                               destinationX: region.rectangle.x, y: region.rectangle.y) else { return false }
+                }
+                restored.size = record.original.size
+            }
+            prepared.append((layer, record, restored))
+        }
+        for (layer, record, restored) in prepared {
+            layer.state.bitmap = restored
+            if undo {
+                layer.state.committedStateToken = record.beforeStateToken
+                layer.state.pixelMoveHistory.didUndo()
+            } else {
+                layer.state.committedStateToken = record.afterStateToken
+                layer.state.pixelMoveHistory.didRedo()
+            }
             refreshImageWrapper(for: layer)
         }
         publishSelectionClear()

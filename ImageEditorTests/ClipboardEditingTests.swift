@@ -439,6 +439,122 @@ final class ClipboardEditingTests: XCTestCase {
                        "Existing upper-layer pixels should share the base-layer centering offset")
     }
 
+    /// Resizing centers every layer and leaves the new area transparent through history.
+    func testResizeCanvasExpandsAllLayersAndRestoresDimensionsWithHistory() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        let base = try XCTUnwrap(image.layers.first)
+        setPixel(base.bitmap, x: 0, y: 0, color: (210, 30, 40, 255))
+        let overlay = image.addLayer(name: "Overlay")
+        setPixel(overlay.bitmap, x: 1, y: 1, color: (30, 50, 220, 128))
+        let baseBefore = samples(base.bitmap)
+        let overlayBefore = samples(overlay.bitmap)
+
+        XCTAssertTrue(image.resizeCanvas(width: 5, height: 4))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 5, height: 4))
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 1, y: 1), [210, 30, 40, 255])
+        XCTAssertEqual(try pixelSamples(overlay.bitmap, x: 2, y: 2), [30, 50, 220, 128])
+        for layer in image.layers {
+            XCTAssertEqual(try pixelSamples(layer.bitmap, x: 0, y: 0)[3], 0)
+            XCTAssertEqual(try pixelSamples(layer.bitmap, x: 4, y: 3)[3], 0)
+        }
+        let expanded = image.layers.map { samples($0.bitmap) }
+
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertEqual(samples(base.bitmap), baseBefore)
+        XCTAssertEqual(samples(overlay.bitmap), overlayBefore)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 5, height: 4))
+        XCTAssertEqual(image.layers.map { samples($0.bitmap) }, expanded)
+    }
+
+    /// Shrinking one axis and growing the other remains a single reversible edit.
+    func testResizeCanvasCentersMixedDimensionsAndRestoresDiscardedPixels() throws {
+        let image = try makeEditableImage(width: 5, height: 4)
+        let base = try XCTUnwrap(image.layers.first)
+        setPixel(base.bitmap, x: 0, y: 0, color: (200, 20, 30, 255))
+        setPixel(base.bitmap, x: 1, y: 0, color: (10, 190, 30, 255))
+        setPixel(base.bitmap, x: 3, y: 3, color: (20, 30, 210, 255))
+        let overlay = image.addLayer(name: "Overlay")
+        setPixel(overlay.bitmap, x: 4, y: 2, color: (80, 90, 100, 255))
+        setPixel(overlay.bitmap, x: 2, y: 1, color: (90, 80, 70, 128))
+        let original = image.layers.map { samples($0.bitmap) }
+
+        XCTAssertTrue(image.resizeCanvas(width: 3, height: 7))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 3, height: 7))
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 0, y: 1), [10, 190, 30, 255])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 2, y: 4), [20, 30, 210, 255])
+        XCTAssertEqual(try pixelSamples(overlay.bitmap, x: 1, y: 2), [90, 80, 70, 128])
+        XCTAssertEqual(try pixelSamples(base.bitmap, x: 0, y: 0)[3], 0)
+        let resized = image.layers.map { samples($0.bitmap) }
+
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 5, height: 4))
+        XCTAssertEqual(image.layers.map { samples($0.bitmap) }, original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(image.layers.map { samples($0.bitmap) }, resized)
+    }
+
+    /// Invalid and unchanged dimensions leave pixels and history untouched.
+    func testResizeCanvasRejectsInvalidDimensionsAndLeavesNoOpUnrecorded() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        let original = samples(image.bitmap)
+        let revision = image.revision
+        for (width, height) in [(0, 2), (2, -1), (Int.max, Int.max), (ImageDocument.maximumBlankPixels + 1, 1)] {
+            XCTAssertFalse(image.resizeCanvas(width: width, height: height))
+        }
+        _ = image.resizeCanvas(width: 2, height: 2)
+        XCTAssertEqual(image.revision, revision)
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertFalse(image.canUndoPixelMove)
+    }
+
+    /// A layer created after resizing remains compatible with earlier canvas history.
+    func testResizeCanvasHistorySupportsLayersAddedLater() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        setPixel(image.bitmap, x: 0, y: 0, color: (210, 30, 40, 255))
+        XCTAssertTrue(image.resizeCanvas(width: 5, height: 4))
+        let added = image.addLayer(name: "Later")
+
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.layers.count, 1)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2, height: 2))
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(image.pixelSize, CGSize(width: 5, height: 4))
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertTrue(image.layers.last === added)
+        XCTAssertEqual(added.bitmap.pixelsWide, 5)
+        XCTAssertEqual(added.bitmap.pixelsHigh, 4)
+        XCTAssertEqual(try pixelSamples(image.layers[0].bitmap, x: 1, y: 1), [210, 30, 40, 255])
+    }
+
+    /// Shrinking retains the discarded edges for Undo within a budget smaller than the original bitmap.
+    func testResizeCanvasUndoRestoresAllEdgesWithinSmallHistoryBudget() throws {
+        let colors = (0..<1024).map { index in
+            (index % 32 * 7, index / 32 * 7, (index % 32 + index / 32) * 4, 255)
+        }
+        let bitmap = try makeBitmap(width: 32, height: 32, colors: colors)
+        let source = NSImage(size: bitmap.size)
+        source.addRepresentation(bitmap)
+        let image = try XCTUnwrap(EditableImage(
+            document: ImageDocument(image: source, sourceURL: nil),
+            undoMemoryLimitInBytes: 3000
+        ))
+        let original = samples(image.bitmap)
+        XCTAssertGreaterThan(image.bitmap.bytesPerPlane, 3000)
+
+        XCTAssertTrue(image.resizeCanvas(width: 30, height: 30))
+        let resized = samples(image.bitmap)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 0, y: 0), original[33])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 29, y: 29), original[990])
+        XCTAssertLessThanOrEqual(image.retainedUndoMemoryInBytes, 3000)
+        XCTAssertTrue(image.undoPixelMove(), "Discarded edges should fit the history budget")
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), resized)
+    }
+
     /// Expansion preserves old pixels exactly and initializes every new base pixel as clear.
     func testCanvasExpansionAddsTransparentPixelsWithoutChangingExistingPixels() throws {
         let image = try makeEditableImage(width: 2, height: 2)

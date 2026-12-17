@@ -17,6 +17,7 @@ import SwiftUI
             NewCanvasCommands()
             PixelMoveCommands()
             CanvasToolCommands()
+            ImageCommands()
             ClipboardCommands()
             SaveCommands()
         }
@@ -25,6 +26,10 @@ import SwiftUI
 
 /// Asks the focused editor to present its canvas dimensions sheet.
 private struct NewCanvasActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+private struct ResizeCanvasActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
@@ -62,6 +67,11 @@ extension FocusedValues {
     var newCanvasAction: (() -> Void)? {
         get { self[NewCanvasActionKey.self] }
         set { self[NewCanvasActionKey.self] = newValue }
+    }
+
+    var resizeCanvasAction: (() -> Void)? {
+        get { self[ResizeCanvasActionKey.self] }
+        set { self[ResizeCanvasActionKey.self] = newValue }
     }
 
     var pixelMoveEditableImage: EditableImage? {
@@ -182,6 +192,18 @@ private struct CanvasToolCommands: Commands {
             }
             .keyboardShortcut("m", modifiers: [])
             .disabled(canvasTool == nil || editableImage?.supportsPixelMovement != true)
+        }
+    }
+}
+
+/// Presents canvas operations for the focused image window.
+private struct ImageCommands: Commands {
+    @FocusedValue(\.resizeCanvasAction) private var resizeCanvas
+
+    var body: some Commands {
+        CommandMenu("Image") {
+            Button("Resize Canvas…") { resizeCanvas?() }
+                .disabled(resizeCanvas == nil)
         }
     }
 }

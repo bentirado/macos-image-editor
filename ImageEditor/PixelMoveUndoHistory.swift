@@ -161,11 +161,47 @@ struct CanvasExpansionRecord {
     }
 }
 
+/// Stores a strip of pixels removed by a canvas resize.
+struct CanvasResizeRemovedRegion {
+    let rectangle: PixelRectangle
+    let pixels: NSBitmapImageRep
+
+    var memoryCostInBytes: Int {
+        let (bytes, overflow) = pixels.bytesPerPlane.multipliedReportingOverflow(by: pixels.numberOfPlanes)
+        return overflow || bytes <= 0 ? Int.max : bytes
+    }
+}
+
+/// Retains discarded strips for a centered canvas resize that removes content.
+struct CanvasResizeRecord {
+    let id: UUID
+    let original: PixelCanvasGeometry
+    let offset: PixelOffset
+    let width: Int
+    let height: Int
+    let previousBitmap: NSBitmapImageRep?
+    let removedRegions: [CanvasResizeRemovedRegion]
+    let beforeStateToken: UUID
+    let afterStateToken: UUID
+
+    var memoryCostInBytes: Int {
+        if let bitmap = previousBitmap {
+            let (bytes, overflow) = bitmap.bytesPerPlane.multipliedReportingOverflow(by: bitmap.numberOfPlanes)
+            return overflow || bytes <= 0 ? Int.max : bytes
+        }
+        return removedRegions.reduce(0) { total, region in
+            let (bytes, overflow) = total.addingReportingOverflow(region.memoryCostInBytes)
+            return overflow ? Int.max : bytes
+        }
+    }
+}
+
 /// A chronological image edit that can be undone or redone.
 enum PixelEditUndoRecord {
     case move(PixelMoveUndoRecord)
     case crop(PixelCropUndoRecord)
     case expansion(CanvasExpansionRecord)
+    case resize(CanvasResizeRecord)
     case cut(PixelCutUndoRecord)
     case paste(PixelPasteUndoRecord)
 
@@ -174,6 +210,7 @@ enum PixelEditUndoRecord {
         case let .move(record): record.memoryCostInBytes
         case let .crop(record): record.memoryCostInBytes
         case let .expansion(record): record.memoryCostInBytes
+        case let .resize(record): record.memoryCostInBytes
         case let .cut(record): record.memoryCostInBytes
         case let .paste(record): record.memoryCostInBytes
         }
@@ -299,6 +336,10 @@ final class PixelMoveUndoHistory {
         record(.expansion(expansion))
     }
 
+    func recordResize(_ resize: CanvasResizeRecord) {
+        record(.resize(resize))
+    }
+
     private func record(_ entry: PixelEditUndoRecord) {
         redoEntries.removeAll(keepingCapacity: true)
         guard entry.memoryCostInBytes <= memoryLimitInBytes else {
@@ -342,7 +383,7 @@ final class PixelMoveUndoHistory {
     var undoableCanvasEdits: [PixelEditUndoRecord] {
         undoEntries.filter {
             switch $0 {
-            case .crop, .expansion: true
+            case .crop, .expansion, .resize: true
             default: false
             }
         }

@@ -4,6 +4,8 @@ import AppKit
 struct ContentView: View {
     @Binding var newCanvasRequest: UUID?
     @State private var showsNewCanvasSheet = false
+    @State private var showsResizeCanvasSheet = false
+    @State private var requestedResizeDimensions: (width: Int, height: Int)?
     @State private var requestedDimensions: (width: Int, height: Int)?
     @State private var oversizedPaste: NSBitmapImageRep?
     @State private var pendingReplacement: (() -> Void)?
@@ -24,8 +26,7 @@ struct ContentView: View {
         imageHeight: 1
     )
 
-    var body: some View {
-        let _ = editableImage?.revision
+    private var editorWorkspace: some View {
         VStack(spacing: 0) {
 
             HStack(spacing: 12) {
@@ -121,8 +122,15 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 600)
+    }
+
+    private var workspaceWithSheets: some View {
+        editorWorkspace
         .sheet(isPresented: $showsNewCanvasSheet, onDismiss: createRequestedCanvas) {
             NewCanvasSheet { width, height in requestedDimensions = (width, height) }
+        }
+        .sheet(isPresented: $showsResizeCanvasSheet, onDismiss: resizeRequestedCanvas) {
+            resizeCanvasSheet
         }
         .alert(
             "Save changes before replacing this image?",
@@ -171,6 +179,10 @@ struct ContentView: View {
         } message: {
             Text(documentError?.message ?? "")
         }
+    }
+
+    private var workspaceWithDialogs: some View {
+        workspaceWithSheets
         .alert(
             "Rename Layer",
             isPresented: Binding(
@@ -191,14 +203,20 @@ struct ContentView: View {
         } message: {
             Text("Enter a name for this layer.")
         }
+    }
+
+    var body: some View {
+        let _ = editableImage?.revision
+        workspaceWithDialogs
         .focusedSceneValue(\.newCanvasAction, { showsNewCanvasSheet = true })
-        .focusedSceneValue(\.pixelMoveEditableImage, showsNewCanvasSheet ? nil : editableImage)
-        .focusedSceneValue(\.canvasToolBinding, showsNewCanvasSheet ? nil : $canvasTool)
+        .focusedSceneValue(\.resizeCanvasAction, resizeCanvasAction)
+        .focusedSceneValue(\.pixelMoveEditableImage, showsNewCanvasSheet || showsResizeCanvasSheet ? nil : editableImage)
+        .focusedSceneValue(\.canvasToolBinding, showsNewCanvasSheet || showsResizeCanvasSheet ? nil : $canvasTool)
         .focusedSceneValue(\.saveAction, { savePNG() })
         .focusedSceneValue(\.saveAsAction, { savePNG(isSaveAs: true) })
         .focusedSceneValue(
             \.clipboardEditingActions,
-            showsNewCanvasSheet || layerToRename != nil ? nil : ClipboardEditingActions(
+            showsNewCanvasSheet || showsResizeCanvasSheet || layerToRename != nil ? nil : ClipboardEditingActions(
                 copy: { copySelectionToClipboard() },
                 cut: { cutSelectionToClipboard() },
                 paste: { pasteFromClipboard() },
@@ -230,6 +248,19 @@ struct ContentView: View {
             )
             .frame(width: 0, height: 0)
         }
+    }
+
+    @ViewBuilder private var resizeCanvasSheet: some View {
+        if let editableImage {
+            ResizeCanvasSheet(width: editableImage.bitmap.pixelsWide, height: editableImage.bitmap.pixelsHigh) {
+                width, height in requestedResizeDimensions = (width, height)
+            }
+        }
+    }
+
+    private var resizeCanvasAction: (() -> Void)? {
+        guard editableImage != nil, !showsNewCanvasSheet, !showsResizeCanvasSheet else { return nil }
+        return { showsResizeCanvasSheet = true }
     }
 
     /// Keeps canvas modes together and separates the immediate crop action from them.
@@ -505,6 +536,21 @@ struct ContentView: View {
         guard let dimensions = requestedDimensions else { return }
         requestedDimensions = nil
         createBlankCanvas(width: dimensions.width, height: dimensions.height)
+    }
+
+    /// Applies the requested dimensions after the sheet dismisses.
+    private func resizeRequestedCanvas() {
+        guard let dimensions = requestedResizeDimensions else { return }
+        requestedResizeDimensions = nil
+        guard let editableImage,
+              dimensions.width != editableImage.bitmap.pixelsWide || dimensions.height != editableImage.bitmap.pixelsHigh else {
+            return
+        }
+        guard editableImage.resizeCanvas(width: dimensions.width, height: dimensions.height) else {
+            documentError = ("Unable to Resize Canvas", "The canvas could not be resized to those dimensions.")
+            return
+        }
+        canvasSelection = nil
     }
 
     /// Prepares the complete editable document before requesting permission to replace the current one.
