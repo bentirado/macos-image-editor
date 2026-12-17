@@ -219,6 +219,7 @@ struct ContentView: View {
             showsNewCanvasSheet || showsResizeCanvasSheet || layerToRename != nil ? nil : ClipboardEditingActions(
                 copy: { copySelectionToClipboard() },
                 cut: { cutSelectionToClipboard() },
+                delete: { deleteSelection() },
                 paste: { pasteFromClipboard() },
                 selectAll: { selectEntireImage() },
                 canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
@@ -499,6 +500,12 @@ struct ContentView: View {
             return false
         }
         return editableImage.cutPixels(in: canvasSelection) != nil
+    }
+
+    /// Deletes selected pixels without changing the system pasteboard.
+    private func deleteSelection() -> Bool {
+        guard let editableImage, let canvasSelection else { return false }
+        return editableImage.deletePixels(in: canvasSelection)
     }
 
     /// Settles any floating edit before replacing its outline with the full canvas.

@@ -5,6 +5,41 @@ import XCTest
 /// Tests clipboard pixel extraction, cut, and floating paste editing.
 final class ClipboardEditingTests: XCTestCase {
 
+    /// Deleting clears only the selected active-layer pixels and participates in history.
+    func testDeletePixelsPreservesOtherPixelsAndLayersAndSupportsHistory() throws {
+        let image = try makeEditableImage(width: 3, height: 1)
+        setPixel(image.bitmap, x: 0, color: (30, 60, 90, 255))
+        setPixel(image.bitmap, x: 1, color: (200, 40, 80, 128))
+        let original = samples(image.bitmap)
+        let overlay = image.addLayer(name: "Overlay")
+        setPixel(overlay.bitmap, x: 1, color: (10, 180, 40, 255))
+        let overlayBefore = samples(overlay.bitmap)
+        XCTAssertTrue(image.setActiveLayer(id: image.layers[0].id))
+
+        XCTAssertTrue(image.deletePixels(in: try selection(x: 1, width: 1)))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1)[3], 0)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 0), original[0])
+        XCTAssertEqual(samples(overlay.bitmap), overlayBefore)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1)[3], 0)
+    }
+
+    /// An invalid selection or an active floating paste must leave the document untouched.
+    func testDeletePixelsRejectsInvalidSelectionAndFloatingPaste() throws {
+        let image = try makeEditableImage(width: 3, height: 1)
+        setPixel(image.bitmap, x: 1, color: (200, 40, 80, 255))
+        let before = samples(image.bitmap)
+        XCTAssertFalse(image.deletePixels(in: try selection(x: 3, width: 1)))
+        let source = try makeBitmap(width: 1, height: 1, colors: [(10, 20, 30, 255)])
+        let paste = try XCTUnwrap(image.beginPixelPaste(source))
+        image.setFloatingPixelPaste(paste)
+        XCTAssertFalse(image.deletePixels(in: try selection(x: 1, width: 1)))
+        XCTAssertTrue(image.floatingPixelPaste === paste)
+        XCTAssertEqual(samples(image.bitmap), before)
+    }
+
     /// Copying selected pixels preserves alpha and leaves document state unchanged.
     func testCopyPixelsPreservesAlphaWithoutMutatingDocument() throws {
         let image = try makeEditableImage(width: 3, height: 1)

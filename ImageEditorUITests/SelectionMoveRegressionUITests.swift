@@ -5,6 +5,34 @@ import XCTest
 @MainActor
 final class SelectionMoveRegressionUITests: XCTestCase {
 
+    /// Delete removes pixels while a previously copied region remains available to paste.
+    func testDeleteSelectionLeavesClipboardAvailableForPaste() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        canvas.typeKey("c", modifierFlags: .command)
+        canvas.typeKey(.delete, modifierFlags: [])
+        canvas.typeKey("v", modifierFlags: .command)
+        assertSelection("x=113,y=113,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (128, 128), absentAt: (35, 55))
+    }
+
     /// Verifies editing tools flank the canvas opposite Layers and remain usable as buttons.
     func testToolsAppearLeftOfCanvasAndLayersOnRight() throws {
         let fixture = try makeFixture()

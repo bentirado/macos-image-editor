@@ -173,6 +173,13 @@ final class ImageCanvasView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if (event.keyCode == 51 || event.keyCode == 117),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           let selection = selectionManager.selection, let editableImage {
+            _ = editableImage.deletePixels(in: selection)
+            needsDisplay = true
+            return
+        }
         if event.keyCode == 53, editableImage?.floatingPixelPaste != nil {
             editableImage?.cancelFloatingPixelPaste()
             clearSelection()

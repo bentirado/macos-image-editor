@@ -56,6 +56,7 @@ private struct ClipboardEditingActionsFocusedValueKey: FocusedValueKey {
 struct ClipboardEditingActions {
     let copy: () -> Bool
     let cut: () -> Bool
+    let delete: () -> Bool
     let paste: () -> Void
     let selectAll: () -> Void
     let canCopy: Bool
@@ -142,6 +143,10 @@ private struct ClipboardCommands: Commands {
                 Button("Paste", action: actions.paste)
                     .keyboardShortcut("v", modifiers: .command)
                     .disabled(editableImage == nil)
+
+                Button("Delete") { _ = actions.delete() }
+                    .keyboardShortcut(.delete, modifiers: [])
+                    .disabled(!actions.canCut)
 
                 Button("Select All", action: actions.selectAll)
                     .keyboardShortcut("a", modifiers: .command)

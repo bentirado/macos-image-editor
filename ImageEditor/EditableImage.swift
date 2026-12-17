@@ -1111,6 +1111,12 @@ final class EditableImage {
         return pixelRectangle(for: selection) != nil
     }
 
+    /// Removes the selected pixels with Undo support without using the clipboard.
+    @discardableResult
+    func deletePixels(in selection: Selection) -> Bool {
+        cutPixels(in: selection) != nil
+    }
+
     /// Removes selected pixels after creating the snapshot that should be written to the clipboard.
     @discardableResult
     func cutPixels(in selection: Selection) -> NSBitmapImageRep? {
