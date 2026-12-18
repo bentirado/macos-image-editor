@@ -2759,11 +2759,18 @@ final class EditableImage {
     /// Clears pixels outside the ellipse in an independently owned rectangular snapshot.
     private func maskedRegion(_ region: NSBitmapImageRep?, shape: SelectionShape) -> NSBitmapImageRep? {
         guard let region else { return nil }
-        guard shape == .ellipse else { return region }
+        guard shape != .rectangle else { return region }
         guard let alpha = bitmapWithAlpha(region) else { return nil }
         for row in 0..<alpha.pixelsHigh {
-            let span = shape.pixelSpan(row: row, width: alpha.pixelsWide, height: alpha.pixelsHigh)
-            for outside in [0..<span.lowerBound, span.upperBound..<alpha.pixelsWide] where !outside.isEmpty {
+            let spans = shape.pixelSpans(row: row, width: alpha.pixelsWide, height: alpha.pixelsHigh)
+            var end = 0
+            var gaps: [Range<Int>] = []
+            for span in spans {
+                if end < span.lowerBound { gaps.append(end..<span.lowerBound) }
+                end = max(end, span.upperBound)
+            }
+            if end < alpha.pixelsWide { gaps.append(end..<alpha.pixelsWide) }
+            for outside in gaps {
                 let rect = PixelRectangle(x: outside.lowerBound, y: row, width: outside.count, height: 1)
                 guard clearPixelRegion(rect, in: alpha) else { return nil }
             }
@@ -2775,10 +2782,9 @@ final class EditableImage {
     private func clearSelectionRegion(
         _ rectangle: PixelRectangle, shape: SelectionShape, in target: NSBitmapImageRep? = nil
     ) -> Bool {
-        guard shape == .ellipse else { return clearPixelRegion(rectangle, in: target) }
+        guard shape != .rectangle else { return clearPixelRegion(rectangle, in: target) }
         for row in 0..<rectangle.height {
-            let span = shape.pixelSpan(row: row, width: rectangle.width, height: rectangle.height)
-            if !span.isEmpty {
+            for span in shape.pixelSpans(row: row, width: rectangle.width, height: rectangle.height) {
                 let strip = PixelRectangle(x: rectangle.x + span.lowerBound, y: rectangle.y + row,
                                            width: span.count, height: 1)
                 guard clearPixelRegion(strip, in: target) else { return false }
@@ -2793,7 +2799,7 @@ final class EditableImage {
         in target: NSBitmapImageRep? = nil
     ) -> Bool {
         let destination = target ?? bitmap
-        guard shape == .ellipse else {
+        guard shape != .rectangle else {
             return Self.copyPixelRegion(from: source, to: destination, destinationX: x, y: y)
         }
         guard x >= 0, y >= 0, source.pixelsWide <= destination.pixelsWide - x,
@@ -2808,11 +2814,11 @@ final class EditableImage {
         if packed, let input = source.bitmapData, let output = destination.bitmapData {
             let bytes = source.bitsPerPixel / 8
             for row in 0..<source.pixelsHigh {
-                let span = shape.pixelSpan(row: row, width: source.pixelsWide, height: source.pixelsHigh)
-                guard !span.isEmpty else { continue }
-                let from = input + row * source.bytesPerRow + span.lowerBound * bytes
-                let to = output + (y + row) * destination.bytesPerRow + (x + span.lowerBound) * bytes
-                to.update(from: from, count: span.count * bytes)
+                for span in shape.pixelSpans(row: row, width: source.pixelsWide, height: source.pixelsHigh) {
+                    let from = input + row * source.bytesPerRow + span.lowerBound * bytes
+                    let to = output + (y + row) * destination.bytesPerRow + (x + span.lowerBound) * bytes
+                    to.update(from: from, count: span.count * bytes)
+                }
             }
             return true
         }
@@ -2821,10 +2827,11 @@ final class EditableImage {
         return samples.withUnsafeMutableBufferPointer { buffer in
             guard let pixel = buffer.baseAddress else { return false }
             for row in 0..<source.pixelsHigh {
-                let span = shape.pixelSpan(row: row, width: source.pixelsWide, height: source.pixelsHigh)
-                for column in span {
-                    source.getPixel(pixel, atX: column, y: row)
-                    destination.setPixel(pixel, atX: x + column, y: y + row)
+                for span in shape.pixelSpans(row: row, width: source.pixelsWide, height: source.pixelsHigh) {
+                    for column in span {
+                        source.getPixel(pixel, atX: column, y: row)
+                        destination.setPixel(pixel, atX: x + column, y: y + row)
+                    }
                 }
             }
             return true

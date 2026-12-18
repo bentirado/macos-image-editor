@@ -75,6 +75,7 @@ final class ImageCanvasView: NSView {
 
     private let resizeHandleSize: CGFloat = 8
     private var dragOperation: DragOperation?
+    private var lassoPoints: [CGPoint] = []
     private var spacebarIsDown = false
     private var lastAppliedSelectionRestoreVersion = 0
     private var floatingPixelMove: PixelMoveSession? {
@@ -311,6 +312,16 @@ final class ImageCanvasView: NSView {
             }
         }
         
+        if !lassoPoints.isEmpty, let geometry = displayGeometry {
+            let path = NSBezierPath()
+            for (index, point) in lassoPoints.enumerated() {
+                let canvasPoint = geometry.canvasPoint(fromImagePoint: point)
+                if index == 0 { path.move(to: canvasPoint) } else { path.line(to: canvasPoint) }
+            }
+            NSColor.controlAccentColor.setStroke()
+            path.lineWidth = 2
+            path.stroke()
+        }
         guard let selection = selectionManager.selection else {
             if image == nil {
                 let message = "Open an image to get started"
@@ -351,7 +362,7 @@ final class ImageCanvasView: NSView {
             height: topLeft.y - bottomRight.y
         )
 
-        let path = selection.shape == .ellipse ? NSBezierPath(ovalIn: rect) : NSBezierPath(rect: rect)
+        let path = selectionPath(shape: selection.shape, in: rect)
 
         NSColor.controlAccentColor.setStroke()
         path.lineWidth = 2
@@ -368,6 +379,7 @@ final class ImageCanvasView: NSView {
     
     override func mouseDown(with event: NSEvent) {
         dragOperation = nil
+        lassoPoints.removeAll(keepingCapacity: true)
         window?.makeFirstResponder(self)
         let canvasPoint = convert(event.locationInWindow, from: nil)
         if spacebarIsDown, let viewport {
@@ -527,6 +539,10 @@ final class ImageCanvasView: NSView {
             )
         }
 
+        if tool == .lassoSelection, case .create? = dragOperation {
+            finishLasso()
+        }
+
         draggedPixels?.prepareSettledPreview { [weak self] in
             self?.needsDisplay = true
         }
@@ -559,6 +575,14 @@ final class ImageCanvasView: NSView {
 
         switch dragOperation {
         case let .create(startPoint):
+            if tool == .lassoSelection {
+                if lassoPoints.isEmpty { lassoPoints.append(startPoint) }
+                if let last = lassoPoints.last, hypot(last.x - currentPoint.x, last.y - currentPoint.y) >= 0.5 {
+                    lassoPoints.append(currentPoint)
+                }
+                needsDisplay = true
+                return
+            }
             var endpoint = currentPoint
             if tool == .ellipseSelection && maintainAspectRatio {
                 let dx = currentPoint.x - startPoint.x
@@ -638,6 +662,41 @@ final class ImageCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Closes the freehand outline and stores points relative to its image-space bounds.
+    private func finishLasso() {
+        defer { lassoPoints.removeAll(keepingCapacity: true) }
+        guard lassoPoints.count >= 3,
+              let minX = lassoPoints.map(\.x).min(), let maxX = lassoPoints.map(\.x).max(),
+              let minY = lassoPoints.map(\.y).min(), let maxY = lassoPoints.map(\.y).max(),
+              maxX > minX, maxY > minY else { return }
+        // Align bounds to the pixel rectangle used by editing operations.
+        let left = floor(minX), top = floor(minY)
+        let width = ceil(maxX) - left, height = ceil(maxY) - top
+        let points = lassoPoints.map {
+            CGPoint(x: ($0.x - left) / width, y: ($0.y - top) / height)
+        }
+        selectionManager.createSelection(x: Double(left), y: Double(top), width: Double(width),
+                                         height: Double(height), shape: .lasso(points))
+        notifySelectionValueChanged()
+    }
+
+    /// Maps normalized selection points into the flipped canvas rectangle.
+    private func selectionPath(shape: SelectionShape, in rect: NSRect) -> NSBezierPath {
+        switch shape {
+        case .rectangle: return NSBezierPath(rect: rect)
+        case .ellipse: return NSBezierPath(ovalIn: rect)
+        case let .lasso(points):
+            let path = NSBezierPath()
+            for (index, point) in points.enumerated() {
+                let mapped = CGPoint(x: rect.minX + point.x * rect.width, y: rect.maxY - point.y * rect.height)
+                if index == 0 { path.move(to: mapped) } else { path.line(to: mapped) }
+            }
+            path.close()
+            path.windingRule = .evenOdd
+            return path
+        }
+    }
+
     /// Clips each cutout independently so overlaps remain empty. Transparent
     /// pixels reveal the lower layers, matching the committed replacement.
     private func drawActiveLayer(behind move: PixelMoveSession, using geometry: ImageDisplayGeometry) {
@@ -648,11 +707,7 @@ final class ImageCanvasView: NSView {
         func exclude(_ rectangle: PixelRectangle) {
             let path = NSBezierPath(rect: imageRect)
             let rect = canvasRect(for: rectangle, using: geometry)
-            if move.shape == .ellipse {
-                path.appendOval(in: rect)
-            } else {
-                path.appendRect(rect)
-            }
+            path.append(selectionPath(shape: move.shape, in: rect))
             path.windingRule = .evenOdd
             path.addClip()
         }

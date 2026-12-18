@@ -5,6 +5,7 @@ import AppKit
 enum CanvasTool: Hashable {
     case selection
     case ellipseSelection
+    case lassoSelection
     case movePixels
 }
 

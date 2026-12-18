@@ -197,6 +197,11 @@ private struct CanvasToolCommands: Commands {
             }
             .disabled(canvasTool == nil)
 
+            Button("Lasso Select") {
+                canvasTool?.wrappedValue = .lassoSelection
+            }
+            .disabled(canvasTool == nil)
+
             Button("Move Pixels") {
                 canvasTool?.wrappedValue = .movePixels
             }

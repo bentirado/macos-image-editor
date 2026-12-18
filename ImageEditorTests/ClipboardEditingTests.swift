@@ -5,6 +5,65 @@ import XCTest
 /// Tests clipboard pixel extraction, cut, and floating paste editing.
 final class ClipboardEditingTests: XCTestCase {
 
+    /// A concave lasso can select two separate spans on the same pixel row.
+    func testLassoCopyCutAndHistoryPreserveUnselectedPixels() throws {
+        let image = try makeEditableImage(width: 10, height: 8)
+        for y in 0..<8 {
+            for x in 0..<10 { setPixel(image.bitmap, x: x, y: y, color: (120, 60, 30, 255)) }
+        }
+        let original = samples(image.bitmap)
+        let shape: SelectionShape = .lasso([
+            CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1),
+            CGPoint(x: 0.67, y: 1), CGPoint(x: 0.67, y: 0.33),
+            CGPoint(x: 0.33, y: 0.33), CGPoint(x: 0.33, y: 1), CGPoint(x: 0, y: 1)
+        ])
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 6, height: 6)), shape: shape)
+        XCTAssertTrue(selection.contains(imagePoint: CGPoint(x: 1.5, y: 5.5)))
+        XCTAssertFalse(selection.contains(imagePoint: CGPoint(x: 3.5, y: 5.5)))
+        XCTAssertTrue(selection.contains(imagePoint: CGPoint(x: 6.5, y: 5.5)))
+        let copy = try XCTUnwrap(image.copyPixels(in: selection))
+        XCTAssertEqual(try pixelSamples(copy, x: 0, y: 4)[3], 255)
+        XCTAssertEqual(try pixelSamples(copy, x: 2, y: 4)[3], 0)
+        XCTAssertEqual(try pixelSamples(copy, x: 5, y: 4)[3], 255)
+        _ = try XCTUnwrap(image.cutPixels(in: selection))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 5)[3], 0)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 3, y: 5)[3], 255)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 6, y: 5)[3], 0)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertEqual(image.selectionAfterHistoryAction?.shape, shape)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 3, y: 5)[3], 255)
+    }
+
+    /// Moving and deleting a freehand selection preserve pixels in its concave gaps.
+    func testLassoDeleteMoveAndUndoPreserveGaps() throws {
+        let image = try makeEditableImage(width: 12, height: 8)
+        for y in 0..<8 {
+            for x in 0..<12 { setPixel(image.bitmap, x: x, y: y, color: (100 + x, 60 + y, 30, 255)) }
+        }
+        let original = samples(image.bitmap)
+        let shape: SelectionShape = .lasso([
+            CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1),
+            CGPoint(x: 0.67, y: 1), CGPoint(x: 0.67, y: 0.33),
+            CGPoint(x: 0.33, y: 0.33), CGPoint(x: 0.33, y: 1), CGPoint(x: 0, y: 1)
+        ])
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 6, height: 6)), shape: shape)
+        XCTAssertTrue(image.deletePixels(in: selection))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 3, y: 5), original[5 * 12 + 3])
+        XCTAssertTrue(image.undoPixelMove())
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        move.setOffset(byX: 3, byY: 0)
+        image.setFloatingPixelMove(move)
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 3, y: 5), original[5 * 12 + 3])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 4, y: 5), original[5 * 12 + 1])
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertEqual(image.selectionAfterHistoryAction?.shape, shape)
+        XCTAssertTrue(image.redoPixelMove())
+    }
+
     /// Ellipse masks use pixel centers and preserve pixels outside the oval on cut and Undo.
     func testEllipseCopyCutAndUndoRespectPixelCenters() throws {
         let image = try makeEditableImage(width: 8, height: 6)

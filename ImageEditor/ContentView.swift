@@ -276,6 +276,8 @@ struct ContentView: View {
                 .help("Rectangle Select (S)")
             toolButton("Ellipse Select", symbol: "circle.dashed", tool: .ellipseSelection)
                 .help("Ellipse Select")
+            toolButton("Lasso Select", symbol: "lasso", tool: .lassoSelection)
+                .help("Lasso Select")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
                 .disabled(editableImage?.supportsPixelMovement != true)
                 .help("Move Selected Pixels (M)")

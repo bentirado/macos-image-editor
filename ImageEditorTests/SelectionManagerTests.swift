@@ -4,6 +4,22 @@ import AppKit
 
 /// Tests creating, moving, resizing, and clearing selection state.
 final class SelectionManagerTests: XCTestCase {
+
+    /// Moving and resizing the outline preserves its normalized freehand shape.
+    func testLassoBoundaryMovesAndResizesWithoutLosingShape() throws {
+        let shape: SelectionShape = .lasso([CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1)])
+        let manager = SelectionManager()
+        manager.createSelection(x: 2, y: 3, width: 8, height: 8, shape: shape)
+        manager.moveSelection(toX: 4, y: 5)
+        let moved = try XCTUnwrap(manager.selection)
+        XCTAssertEqual(moved.shape, shape)
+        XCTAssertTrue(moved.contains(imagePoint: CGPoint(x: 5, y: 6)))
+        XCTAssertFalse(moved.contains(imagePoint: CGPoint(x: 11, y: 12)))
+        let resized = try XCTUnwrap(moved.resized(from: .bottomRight, to: CGPoint(x: 20, y: 21), maintainAspectRatio: true))
+        XCTAssertEqual(resized.shape, shape)
+        XCTAssertTrue(resized.contains(imagePoint: CGPoint(x: 6, y: 7)))
+        XCTAssertFalse(resized.contains(imagePoint: CGPoint(x: 18, y: 19)))
+    }
     
     func testCreateSelection() {
         // Arrange

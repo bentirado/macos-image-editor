@@ -4,6 +4,37 @@ import Foundation
 enum SelectionShape: Equatable {
     case rectangle
     case ellipse
+    /// A closed polygon with points normalized to the selection's bounds.
+    case lasso([CGPoint])
+
+    /// Returns the selected pixel-center spans on a local row.
+    func pixelSpans(row: Int, width: Int, height: Int) -> [Range<Int>] {
+        guard width > 0, height > 0, row >= 0, row < height else { return [] }
+        guard case let .lasso(points) = self else {
+            let span = pixelSpan(row: row, width: width, height: height)
+            return span.isEmpty ? [] : [span]
+        }
+        let y = (Double(row) + 0.5) / Double(height)
+        guard points.count >= 3 else { return [] }
+        var crossings: [Double] = []
+        var previous = points[points.count - 1]
+        for point in points {
+            if (Double(previous.y) > y) != (Double(point.y) > y) {
+                let x = Double(previous.x) + (y - Double(previous.y)) *
+                    (Double(point.x) - Double(previous.x)) / (Double(point.y) - Double(previous.y))
+                if x.isFinite { crossings.append(x) }
+            }
+            previous = point
+        }
+        crossings.sort()
+        var spans: [Range<Int>] = []
+        for index in stride(from: 0, to: crossings.count - crossings.count % 2, by: 2) {
+            let left = max(0, min(width, Int(ceil(max(0, min(1, crossings[index])) * Double(width) - 0.5))))
+            let right = max(left, min(width, Int(ceil(max(0, min(1, crossings[index + 1])) * Double(width) - 0.5))))
+            if left < right { spans.append(left..<right) }
+        }
+        return spans
+    }
 
     /// Returns the inclusive pixel-center span of an ellipse on one local row.
     func pixelSpan(row: Int, width: Int, height: Int) -> Range<Int> {
@@ -43,6 +74,20 @@ struct Selection {
             && pointX <= x + geometry.width
             && pointY >= y
             && pointY <= y + geometry.height else { return false }
+        if case let .lasso(points) = shape {
+            let p = CGPoint(x: (pointX - x) / geometry.width, y: (pointY - y) / geometry.height)
+            guard points.count >= 3 else { return false }
+            var inside = false
+            var previous = points[points.count - 1]
+            for current in points {
+                if (current.y > p.y) != (previous.y > p.y),
+                   p.x < (previous.x - current.x) * (p.y - current.y) / (previous.y - current.y) + current.x {
+                    inside.toggle()
+                }
+                previous = current
+            }
+            return inside
+        }
         guard shape == .ellipse else { return true }
         let dx = (pointX - x - geometry.width / 2) / (geometry.width / 2)
         let dy = (pointY - y - geometry.height / 2) / (geometry.height / 2)
