@@ -1,5 +1,22 @@
 import Foundation
 
+/// The boundary used to select pixels within the selection bounds.
+enum SelectionShape: Equatable {
+    case rectangle
+    case ellipse
+
+    /// Returns the inclusive pixel-center span of an ellipse on one local row.
+    func pixelSpan(row: Int, width: Int, height: Int) -> Range<Int> {
+        guard width > 0, height > 0, row >= 0, row < height else { return 0..<0 }
+        guard self == .ellipse else { return 0..<width }
+        let dy = (Double(row) + 0.5 - Double(height) / 2) / (Double(height) / 2)
+        let radius = Double(width) / 2 * sqrt(max(0, 1 - dy * dy))
+        let left = max(0, Int(ceil(Double(width) / 2 - radius - 0.5)))
+        let right = min(width, Int(floor(Double(width) / 2 + radius - 0.5)) + 1)
+        return left..<max(left, right)
+    }
+}
+
 /// The four corner handles that can resize a selection boundary.
 enum SelectionCorner: CaseIterable {
     case topLeft
@@ -15,16 +32,21 @@ struct Selection {
     let x: Double
     let y: Double
     let geometry: SelectionGeometry
+    var shape: SelectionShape = .rectangle
 
     /// Returns whether an image-space point lies inside or on this boundary.
     func contains(imagePoint point: CGPoint) -> Bool {
         let pointX = Double(point.x)
         let pointY = Double(point.y)
 
-        return pointX >= x
+        guard pointX >= x
             && pointX <= x + geometry.width
             && pointY >= y
-            && pointY <= y + geometry.height
+            && pointY <= y + geometry.height else { return false }
+        guard shape == .ellipse else { return true }
+        let dx = (pointX - x - geometry.width / 2) / (geometry.width / 2)
+        let dy = (pointY - y - geometry.height / 2) / (geometry.height / 2)
+        return dx * dx + dy * dy <= 1
     }
 
     /// Returns the image-space position of a resize corner.
@@ -88,6 +110,6 @@ struct Selection {
         let resizedX = adjustsLeftEdge ? anchorX - resizedGeometry.width : anchorX
         let resizedY = adjustsTopEdge ? anchorY - resizedGeometry.height : anchorY
 
-        return Selection(x: resizedX, y: resizedY, geometry: resizedGeometry)
+        return Selection(x: resizedX, y: resizedY, geometry: resizedGeometry, shape: shape)
     }
 }

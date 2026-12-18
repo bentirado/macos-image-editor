@@ -5,6 +5,37 @@ import XCTest
 @MainActor
 final class SelectionMoveRegressionUITests: XCTestCase {
 
+    /// Shift constrains an ellipse selection to a circle.
+    func testShiftDragCreatesCircularSelection() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        let window = app.windows.firstMatch
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        app.buttons["Ellipse Select"].click()
+        XCUIElement.perform(withKeyModifiers: .shift) {
+            dragImagePoint(100, 100, to: 160, 140, in: canvas, window: window)
+        }
+        let value = try XCTUnwrap(canvas.value as? String)
+        let fields = value.split(separator: ",").compactMap { Int($0.split(separator: "=").last ?? "") }
+        XCTAssertEqual(fields.count, 4)
+        if fields.count == 4 {
+            XCTAssertLessThanOrEqual(abs(fields[2] - fields[3]), 1)
+        }
+    }
+
     /// Delete removes pixels while a previously copied region remains available to paste.
     func testDeleteSelectionLeavesClipboardAvailableForPaste() throws {
         let fixture = try makeFixture()

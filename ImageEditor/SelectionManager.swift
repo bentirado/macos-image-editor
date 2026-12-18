@@ -8,13 +8,14 @@ final class SelectionManager {
         x: Double,
         y: Double,
         width: Double,
-        height: Double
+        height: Double,
+        shape: SelectionShape = .rectangle
     ) {
         guard let geometry = SelectionGeometry(width: width, height: height) else {
             return
         }
         
-        selection = Selection(x: x, y: y, geometry: geometry)
+        selection = Selection(x: x, y: y, geometry: geometry, shape: shape)
     }
     
     func moveSelection(toX x: Double, y: Double) {
@@ -22,7 +23,7 @@ final class SelectionManager {
             return
         }
         
-        selection = Selection(x: x, y: y, geometry: currentSelection.geometry)
+        selection = Selection(x: x, y: y, geometry: currentSelection.geometry, shape: currentSelection.shape)
     }
 
     /// Moves the selection while keeping its full boundary inside the image.
@@ -46,7 +47,7 @@ final class SelectionManager {
 
         let clampedX = min(max(x, 0), imageWidth - currentSelection.geometry.width)
         let clampedY = min(max(y, 0), imageHeight - currentSelection.geometry.height)
-        selection = Selection(x: clampedX, y: clampedY, geometry: currentSelection.geometry)
+        selection = Selection(x: clampedX, y: clampedY, geometry: currentSelection.geometry, shape: currentSelection.shape)
     }
     
     func clearSelection() {
@@ -67,8 +68,7 @@ final class SelectionManager {
             return
         }
         
-        selection = Selection(x: currentSelection.x, y: currentSelection.y, geometry: resizedGeometry
-        )
+        selection = Selection(x: currentSelection.x, y: currentSelection.y, geometry: resizedGeometry, shape: currentSelection.shape)
     }
 
     /// Updates the selection dimensions while preserving its image-space origin.
@@ -85,7 +85,8 @@ final class SelectionManager {
         selection = Selection(
             x: currentSelection.x,
             y: currentSelection.y,
-            geometry: resizedGeometry
+            geometry: resizedGeometry,
+            shape: currentSelection.shape
         )
     }
 

@@ -5,6 +5,74 @@ import XCTest
 /// Tests clipboard pixel extraction, cut, and floating paste editing.
 final class ClipboardEditingTests: XCTestCase {
 
+    /// Ellipse masks use pixel centers and preserve pixels outside the oval on cut and Undo.
+    func testEllipseCopyCutAndUndoRespectPixelCenters() throws {
+        let image = try makeEditableImage(width: 8, height: 6)
+        for y in 0..<6 {
+            for x in 0..<8 { setPixel(image.bitmap, x: x, y: y, color: (120, 60, 30, 255)) }
+        }
+        let original = samples(image.bitmap)
+        let oval = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: .ellipse)
+        XCTAssertFalse(oval.contains(imagePoint: CGPoint(x: 1.5, y: 1.5)))
+        XCTAssertTrue(oval.contains(imagePoint: CGPoint(x: 2.5, y: 1.5)))
+        let copied = try XCTUnwrap(image.copyPixels(in: oval))
+        XCTAssertEqual(try pixelSamples(copied, x: 0, y: 0)[3], 0)
+        XCTAssertEqual(try pixelSamples(copied, x: 1, y: 0)[3], 255)
+        _ = try XCTUnwrap(image.cutPixels(in: oval))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1)[3], 255)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2, y: 1)[3], 0)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertEqual(image.selectionAfterHistoryAction?.shape, .ellipse)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1)[3], 255)
+    }
+
+    /// Delete and move leave the bounding rectangle's unselected corners intact.
+    func testEllipseDeleteAndMovePreserveOutsidePixels() throws {
+        let image = try makeEditableImage(width: 10, height: 6)
+        for y in 0..<6 {
+            for x in 0..<10 { setPixel(image.bitmap, x: x, y: y, color: (100 + x, 60 + y, 30, 255)) }
+        }
+        let original = samples(image.bitmap)
+        let oval = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: .ellipse)
+        XCTAssertTrue(image.deletePixels(in: oval))
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1)[3], 255)
+        XCTAssertTrue(image.undoPixelMove())
+        let move = try XCTUnwrap(image.beginPixelMove(in: oval))
+        move.setOffset(byX: 2, byY: 0)
+        image.setFloatingPixelMove(move)
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1)[3], 255)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2, y: 1)[3], 0)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 6, y: 1), original[1 * 10 + 6])
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(samples(image.bitmap), original)
+        XCTAssertEqual(image.selectionAfterHistoryAction?.shape, .ellipse)
+        XCTAssertTrue(image.redoPixelMove())
+    }
+
+    /// Cropping an ellipse retains its bounds and clears the corners on every layer.
+    func testEllipseCropMasksCornersAndRestoresLayersWithHistory() throws {
+        let image = try makeEditableImage(width: 6, height: 6)
+        for y in 0..<6 {
+            for x in 0..<6 { setPixel(image.bitmap, x: x, y: y, color: (120, 60, 30, 255)) }
+        }
+        let overlay = image.addLayer(name: "Overlay")
+        setPixel(overlay.bitmap, x: 1, y: 1, color: (10, 80, 200, 255))
+        setPixel(overlay.bitmap, x: 2, y: 1, color: (10, 80, 200, 255))
+        let original = image.layers.map { samples($0.bitmap) }
+        let oval = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: .ellipse)
+        XCTAssertTrue(image.crop(to: oval))
+        XCTAssertEqual(image.pixelSize, CGSize(width: 4, height: 4))
+        for layer in image.layers { XCTAssertEqual(try pixelSamples(layer.bitmap, x: 0, y: 0)[3], 0) }
+        XCTAssertEqual(try pixelSamples(overlay.bitmap, x: 1, y: 0)[3], 255)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(image.layers.map { samples($0.bitmap) }, original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(overlay.bitmap, x: 0, y: 0)[3], 0)
+    }
+
     /// Deleting clears only the selected active-layer pixels and participates in history.
     func testDeletePixelsPreservesOtherPixelsAndLayersAndSupportsHistory() throws {
         let image = try makeEditableImage(width: 3, height: 1)

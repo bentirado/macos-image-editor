@@ -2,6 +2,7 @@ import AppKit
 
 /// Stores the pixel data needed to undo or redo one committed pixel move.
 final class PixelMoveUndoRecord {
+    let shape: SelectionShape
     let sourceRectangle: PixelRectangle
     let destinationRectangle: PixelRectangle
     let sourcePixels: NSBitmapImageRep
@@ -16,6 +17,7 @@ final class PixelMoveUndoRecord {
         beforeStateToken: UUID,
         afterStateToken: UUID
     ) {
+        shape = session.shape
         sourceRectangle = session.sourceRectangle
         destinationRectangle = session.destinationRectangle
         sourcePixels = session.pixelRegion
@@ -43,6 +45,7 @@ struct PixelCanvasGeometry {
 
 /// Stores the prior bitmap and bounds needed to undo or redo one crop.
 final class PixelCropUndoRecord {
+    let shape: SelectionShape
     let previousBitmap: NSBitmapImageRep?
     let canvasGeometry: PixelCanvasGeometry
     let cropRectangle: PixelRectangle
@@ -57,8 +60,10 @@ final class PixelCropUndoRecord {
         cropRectangle: PixelRectangle,
         beforeStateToken: UUID,
         afterStateToken: UUID,
-        reconstructFromCurrentBitmap: Bool = false
+        reconstructFromCurrentBitmap: Bool = false,
+        shape: SelectionShape = .rectangle
     ) {
+        self.shape = shape
         self.previousBitmap = previousBitmap
         self.canvasGeometry = canvasGeometry
         self.cropRectangle = cropRectangle
@@ -80,13 +85,15 @@ final class PixelCropUndoRecord {
 
 /// Stores the pixels removed by a cut so the operation can be restored.
 final class PixelCutUndoRecord {
+    let shape: SelectionShape
     let rectangle: PixelRectangle
     let pixels: NSBitmapImageRep
     let memoryCostInBytes: Int
     let beforeStateToken: UUID
     let afterStateToken: UUID
 
-    init(rectangle: PixelRectangle, pixels: NSBitmapImageRep, beforeStateToken: UUID, afterStateToken: UUID) {
+    init(rectangle: PixelRectangle, pixels: NSBitmapImageRep, beforeStateToken: UUID, afterStateToken: UUID, shape: SelectionShape = .rectangle) {
+        self.shape = shape
         self.rectangle = rectangle
         self.pixels = pixels
         let (cost, overflow) = pixels.bytesPerPlane.multipliedReportingOverflow(by: pixels.numberOfPlanes)
@@ -274,14 +281,16 @@ final class PixelMoveUndoHistory {
         previousBitmap: NSBitmapImageRep,
         cropRectangle: PixelRectangle,
         beforeStateToken: UUID,
-        afterStateToken: UUID
+        afterStateToken: UUID,
+        shape: SelectionShape = .rectangle
     ) {
         let entry = PixelCropUndoRecord(
             previousBitmap: previousBitmap,
             canvasGeometry: PixelCanvasGeometry(bitmap: previousBitmap),
             cropRectangle: cropRectangle,
             beforeStateToken: beforeStateToken,
-            afterStateToken: afterStateToken
+            afterStateToken: afterStateToken,
+            shape: shape
         )
         record(.crop(entry))
     }
@@ -290,7 +299,8 @@ final class PixelMoveUndoHistory {
     func recordReconstructedCrop(
         canvasGeometry: PixelCanvasGeometry,
         cropRectangle: PixelRectangle,
-        stateToken: UUID
+        stateToken: UUID,
+        shape: SelectionShape = .rectangle
     ) {
         let entry = PixelCropUndoRecord(
             previousBitmap: nil,
@@ -298,18 +308,20 @@ final class PixelMoveUndoHistory {
             cropRectangle: cropRectangle,
             beforeStateToken: stateToken,
             afterStateToken: stateToken,
-            reconstructFromCurrentBitmap: true
+            reconstructFromCurrentBitmap: true,
+            shape: shape
         )
         record(.crop(entry))
     }
 
     /// Records a cut and its removed pixels in the shared image-edit chronology.
-    func recordCut(rectangle: PixelRectangle, pixels: NSBitmapImageRep, beforeStateToken: UUID, afterStateToken: UUID) {
+    func recordCut(rectangle: PixelRectangle, pixels: NSBitmapImageRep, beforeStateToken: UUID, afterStateToken: UUID, shape: SelectionShape = .rectangle) {
         record(.cut(PixelCutUndoRecord(
             rectangle: rectangle,
             pixels: pixels,
             beforeStateToken: beforeStateToken,
-            afterStateToken: afterStateToken
+            afterStateToken: afterStateToken,
+            shape: shape
         )))
     }
 

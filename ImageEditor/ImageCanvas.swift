@@ -4,6 +4,7 @@ import AppKit
 /// The active canvas operation.
 enum CanvasTool: Hashable {
     case selection
+    case ellipseSelection
     case movePixels
 }
 

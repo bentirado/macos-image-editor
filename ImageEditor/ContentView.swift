@@ -224,7 +224,7 @@ struct ContentView: View {
                 selectAll: { selectEntireImage() },
                 canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
                 canCut: editableImage?.canCopyPixels(in: canvasSelection) == true,
-                canSelectAll: editableImage != nil && canvasTool == .selection
+                canSelectAll: editableImage != nil && canvasTool != .movePixels
             )
         )
         .task {
@@ -274,6 +274,8 @@ struct ContentView: View {
 
             toolButton("Select", symbol: "rectangle.dashed", tool: .selection)
                 .help("Rectangle Select (S)")
+            toolButton("Ellipse Select", symbol: "circle.dashed", tool: .ellipseSelection)
+                .help("Ellipse Select")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
                 .disabled(editableImage?.supportsPixelMovement != true)
                 .help("Move Selected Pixels (M)")
@@ -510,7 +512,7 @@ struct ContentView: View {
 
     /// Settles any floating edit before replacing its outline with the full canvas.
     private func selectEntireImage() {
-        guard canvasTool == .selection, let editableImage,
+        guard canvasTool != .movePixels, let editableImage,
               !(editableImage.floatingPixelMove != nil && editableImage.floatingPixelPaste != nil) else { return }
         if editableImage.floatingPixelMove != nil, !editableImage.commitFloatingPixelMove() { return }
         if editableImage.floatingPixelPaste != nil, !editableImage.commitFloatingPixelPaste() { return }

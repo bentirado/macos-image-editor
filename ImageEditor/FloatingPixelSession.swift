@@ -172,6 +172,7 @@ class FloatingPixelSession {
 
 /// A floating cutout whose initial rectangle is cleared when the transform is applied.
 final class PixelMoveSession: FloatingPixelSession {
+    var shape: SelectionShape = .rectangle
     var sourceRectangle: PixelRectangle { initialRectangle }
     var isTransformed: Bool { destinationRectangle != sourceRectangle }
 

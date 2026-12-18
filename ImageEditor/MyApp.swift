@@ -192,6 +192,11 @@ private struct CanvasToolCommands: Commands {
             .keyboardShortcut("s", modifiers: [])
             .disabled(canvasTool == nil)
 
+            Button("Ellipse Select") {
+                canvasTool?.wrappedValue = .ellipseSelection
+            }
+            .disabled(canvasTool == nil)
+
             Button("Move Pixels") {
                 canvasTool?.wrappedValue = .movePixels
             }

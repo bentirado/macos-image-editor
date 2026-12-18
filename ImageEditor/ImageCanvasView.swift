@@ -131,7 +131,7 @@ final class ImageCanvasView: NSView {
 
     /// Replaces the outline with the full image after any floating edit has been settled.
     func selectEntireImage() {
-        guard tool == .selection, let editableImage else { return }
+        guard tool != .movePixels, let editableImage else { return }
 
         // Committing publishes an outline for history. The new selection supersedes it.
         lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
@@ -351,7 +351,7 @@ final class ImageCanvasView: NSView {
             height: topLeft.y - bottomRight.y
         )
 
-        let path = NSBezierPath(rect: rect)
+        let path = selection.shape == .ellipse ? NSBezierPath(ovalIn: rect) : NSBezierPath(rect: rect)
 
         NSColor.controlAccentColor.setStroke()
         path.lineWidth = 2
@@ -559,10 +559,18 @@ final class ImageCanvasView: NSView {
 
         switch dragOperation {
         case let .create(startPoint):
-            let x = min(startPoint.x, currentPoint.x)
-            let y = min(startPoint.y, currentPoint.y)
-            let width = abs(currentPoint.x - startPoint.x)
-            let height = abs(currentPoint.y - startPoint.y)
+            var endpoint = currentPoint
+            if tool == .ellipseSelection && maintainAspectRatio {
+                let dx = currentPoint.x - startPoint.x
+                let dy = currentPoint.y - startPoint.y
+                let diameter = min(abs(dx), abs(dy))
+                endpoint = CGPoint(x: startPoint.x + (dx < 0 ? -diameter : diameter),
+                                   y: startPoint.y + (dy < 0 ? -diameter : diameter))
+            }
+            let x = min(startPoint.x, endpoint.x)
+            let y = min(startPoint.y, endpoint.y)
+            let width = abs(endpoint.x - startPoint.x)
+            let height = abs(endpoint.y - startPoint.y)
 
             guard width > 0, height > 0 else {
                 return
@@ -572,7 +580,8 @@ final class ImageCanvasView: NSView {
                 x: Double(x),
                 y: Double(y),
                 width: Double(width),
-                height: Double(height)
+                height: Double(height),
+                shape: tool == .ellipseSelection ? .ellipse : .rectangle
             )
         case let .move(startPoint, selectionOrigin):
             selectionManager.moveSelection(
@@ -617,7 +626,8 @@ final class ImageCanvasView: NSView {
             } else {
                 selectionManager.createSelection(
                     x: Double(rectangle.x), y: Double(rectangle.y),
-                    width: Double(rectangle.width), height: Double(rectangle.height)
+                    width: Double(rectangle.width), height: Double(rectangle.height),
+                    shape: session is PixelPasteSession ? .rectangle : outline.shape
                 )
             }
         case .pan:
@@ -637,7 +647,12 @@ final class ImageCanvasView: NSView {
 
         func exclude(_ rectangle: PixelRectangle) {
             let path = NSBezierPath(rect: imageRect)
-            path.appendRect(canvasRect(for: rectangle, using: geometry))
+            let rect = canvasRect(for: rectangle, using: geometry)
+            if move.shape == .ellipse {
+                path.appendOval(in: rect)
+            } else {
+                path.appendRect(rect)
+            }
             path.windingRule = .evenOdd
             path.addClip()
         }
