@@ -115,7 +115,7 @@ final class PixelResizeTests: XCTestCase {
         try canvas.drag(from: CGPoint(x: 9, y: 5), to: CGPoint(x: 13, y: 1), flags: .shift)
         XCTAssertEqual(canvas.outline, "x=5,y=3,width=8,height=4")
         try canvas.drag(from: CGPoint(x: 8, y: 5), to: CGPoint(x: 20, y: 20))
-        XCTAssertEqual(canvas.outline, "x=8,y=8,width=8,height=4")
+        XCTAssertEqual(canvas.outline, "x=17,y=18,width=8,height=4")
     }
 
     func testShrinkWithoutTranslationClearsTheSourceRemainderAndRestoresItOnUndo() throws {

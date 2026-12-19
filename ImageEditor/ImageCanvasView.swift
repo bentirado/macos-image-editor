@@ -397,7 +397,9 @@ final class ImageCanvasView: NSView {
             // Hit-test in canvas points first, including handle halves in the letterbox.
             let corner = resizeCorner(at: canvasPoint, for: selection, using: geometry)
             let start: CGPoint?
-            if corner == nil {
+            if floatingPixelMove != nil {
+                start = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
+            } else if corner == nil {
                 start = geometry.imagePoint(fromCanvasPoint: canvasPoint)
             } else if let paste = editableImage?.floatingPixelPaste, paste.visibleRectangle != paste.destinationRectangle {
                 start = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
@@ -557,6 +559,9 @@ final class ImageCanvasView: NSView {
 
     /// Oversized paste handles can start outside the image. Preserve their full pointer delta.
     private func dragImagePoint(_ point: CGPoint, using geometry: ImageDisplayGeometry) -> CGPoint? {
+        if case let .transformPixels(_, _, _, _, session) = dragOperation, session is PixelMoveSession {
+            return geometry.unboundedImagePoint(fromCanvasPoint: point)
+        }
         if case let .transformPixels(_, original, _, _, session) = dragOperation, session is PixelPasteSession,
            original.x < 0 || original.y < 0 || Double(original.maxX) > geometry.imageWidth || Double(original.maxY) > geometry.imageHeight {
             return geometry.unboundedImagePoint(fromCanvasPoint: point)
@@ -643,9 +648,7 @@ final class ImageCanvasView: NSView {
             if corner == nil && !(session is PixelPasteSession) {
                 selectionManager.moveSelection(
                     toX: outline.x + Double(rectangle.x - original.x),
-                    y: outline.y + Double(rectangle.y - original.y),
-                    clampedToImageWidth: geometry.imageWidth,
-                    height: geometry.imageHeight
+                    y: outline.y + Double(rectangle.y - original.y)
                 )
             } else {
                 selectionManager.createSelection(

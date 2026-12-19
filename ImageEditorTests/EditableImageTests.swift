@@ -113,17 +113,17 @@ final class EditableImageTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(sourceBitmap.colorAt(x: 0, y: 0)).usingColorSpace(.deviceRGB)?.redComponent, 1)
     }
 
-    /// Verifies that a moved region is clamped so it remains within the bitmap.
-    func testMovePixelsClampsDestinationToBitmapBounds() throws {
+    /// Verifies that pixels beyond the bitmap are clipped without shifting the visible pixels.
+    func testMovePixelsClipsDestinationToBitmapBounds() throws {
         let (document, sourceBitmap) = try makeDocumentBitmap(width: 4, height: 3, hasAlpha: true)
         sourceBitmap.setColor(NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
         let editableImage = try XCTUnwrap(EditableImage(document: document))
         let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 1)))
 
-        let offset = editableImage.movePixels(in: selection, byX: 20, byY: 20)
+        let offset = editableImage.movePixels(in: selection, byX: 3, byY: 1)
 
-        XCTAssertEqual(offset, PixelOffset(x: 2, y: 2))
-        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 2, y: 2)).usingColorSpace(.deviceRGB)?.redComponent, 1)
+        XCTAssertEqual(offset, PixelOffset(x: 3, y: 1))
+        XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 3, y: 1)).usingColorSpace(.deviceRGB)?.redComponent, 1)
         XCTAssertEqual(try XCTUnwrap(editableImage.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
     }
 

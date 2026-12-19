@@ -5,6 +5,90 @@ import XCTest
 /// Tests undo and redo behavior for committed and floating pixel moves.
 final class PixelMoveHistoryTests: XCTestCase {
 
+    /// A clipped shaped move clears the outline on commit and redo, and restores it on Undo.
+    func testPartiallyOffCanvasShapesClearOutlineAfterCommitAndRedo() throws {
+        let shapes: [SelectionShape] = [
+            .ellipse,
+            .lasso([CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1)])
+        ]
+        for shape in shapes {
+            let image = try makeEditableImage(width: 6, height: 6)
+            let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: shape)
+            let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+            move.setOffset(byX: -2, byY: 0)
+            image.setFloatingPixelMove(move)
+            XCTAssertTrue(image.commitFloatingPixelMove())
+            XCTAssertNil(image.selectionAfterHistoryAction)
+            XCTAssertTrue(image.undoPixelMove())
+            XCTAssertEqual(image.selectionAfterHistoryAction?.shape, shape)
+            assertOutline(image.selectionAfterHistoryAction, x: 1, y: 1, width: 4, height: 4)
+            XCTAssertTrue(image.redoPixelMove())
+            XCTAssertNil(image.selectionAfterHistoryAction)
+        }
+    }
+
+    /// Moving can cross every canvas edge and return without changing the source bitmap.
+    func testFloatingMoveCanTravelOutsideEveryEdgeAndReturn() throws {
+        let image = try makeEditableImage(width: 4, height: 4)
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2)))
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        for (dx, dy) in [(-3, 0), (3, 0), (0, -3), (0, 3), (-5, -5), (5, 5)] {
+            move.setOffset(byX: dx, byY: dy)
+            XCTAssertEqual(move.destinationRectangle.x, 1 + dx)
+            XCTAssertEqual(move.destinationRectangle.y, 1 + dy)
+        }
+        move.setOffset(byX: 0, byY: 0)
+        XCTAssertFalse(move.isTransformed)
+    }
+
+    /// A clipped move retains the original pixel scale and restores overwritten pixels on Undo.
+    func testClippedMoveUndoRedoRestoresSourceAndVisibleDestination() throws {
+        let image = try makeEditableImage(width: 4, height: 4)
+        for y in 0..<4 {
+            for x in 0..<4 {
+                image.bitmap.setColor(color(red: CGFloat(x + 1) / 5, green: CGFloat(y + 1) / 5, blue: 0), atX: x, y: y)
+            }
+        }
+        let original = try (0..<4).flatMap { y in try (0..<4).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2)))
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        move.setOffset(byX: -2, byY: -2)
+        image.setFloatingPixelMove(move)
+        let preview = try XCTUnwrap(image.compositedBitmap(forPixelMovePreview: move))
+        XCTAssertEqual(try pixelSamples(preview, x: 0, y: 0), original[2 * 4 + 2])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 0, y: 0), original[0])
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 0, y: 0), original[2 * 4 + 2])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 3, y: 3), original[3 * 4 + 3])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1).last, 0)
+        let moved = try (0..<4).flatMap { y in try (0..<4).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try (0..<4).flatMap { y in try (0..<4).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try (0..<4).flatMap { y in try (0..<4).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, moved)
+    }
+
+    /// Moving completely off canvas removes the source and remains undoable for shaped selections.
+    func testFullyOffCanvasEllipseMoveCanUndoAndRedo() throws {
+        let image = try makeEditableImage(width: 6, height: 6)
+        for y in 0..<6 {
+            for x in 0..<6 { image.bitmap.setColor(.red, atX: x, y: y) }
+        }
+        let original = try pixelSamples(image.bitmap, x: 2, y: 1)
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: .ellipse)
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        let corner = try pixelSamples(image.bitmap, x: 1, y: 1)
+        move.setOffset(byX: 6, byY: 0)
+        image.setFloatingPixelMove(move)
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2, y: 1).last, 0)
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1), corner)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2, y: 1), original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 2, y: 1).last, 0)
+    }
+
     /// Verifies undo and redo restore both the source and an overwritten destination.
     func testUndoAndRedoRestoreCommittedMovePixels() throws {
         let editableImage = try makeEditableImage(width: 4, height: 1)
@@ -173,8 +257,8 @@ final class PixelMoveHistoryTests: XCTestCase {
         assertSamplesEqual(originalGreen, actual: try pixelSamples(editableImage.bitmap, x: 4, y: 0))
     }
 
-    /// Verifies zero-offset and boundary-clamped moves do not create undo entries.
-    func testNoOpAndBoundaryClampedMovesDoNotEnterHistory() throws {
+    /// Verifies zero-offset moves and moves returned to their source do not enter history.
+    func testNoOpAndReturnedMovesDoNotEnterHistory() throws {
         let editableImage = try makeEditableImage(width: 2, height: 1)
         editableImage.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
 
@@ -183,9 +267,10 @@ final class PixelMoveHistoryTests: XCTestCase {
         XCTAssertTrue(editableImage.commitFloatingPixelMove())
         XCTAssertFalse(editableImage.undoPixelMove())
 
-        let clampedSession = try makeMoveSession(editableImage, fromX: 0, width: 1, byX: -20)
-        XCTAssertEqual(clampedSession.offset, PixelOffset(x: 0, y: 0))
-        editableImage.setFloatingPixelMove(clampedSession)
+        let returnedSession = try makeMoveSession(editableImage, fromX: 0, width: 1, byX: -20)
+        returnedSession.setOffset(byX: 0, byY: 0)
+        XCTAssertEqual(returnedSession.offset, PixelOffset(x: 0, y: 0))
+        editableImage.setFloatingPixelMove(returnedSession)
         XCTAssertTrue(editableImage.commitFloatingPixelMove())
         XCTAssertFalse(editableImage.undoPixelMove())
     }

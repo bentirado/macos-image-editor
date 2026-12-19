@@ -314,7 +314,7 @@ final class EditableImage {
         guard let layer = Self.makeBitmapCopy(from: bitmap),
               clearSelectionRegion(session.sourceRectangle, shape: session.shape, in: layer),
               let pixels = scaledPixels(session.pixelRegion, to: destination),
-              copySelectionRegion(from: pixels, toX: destination.x, y: destination.y, shape: session.shape, in: layer) else {
+              copyClippedMovePixels(pixels, to: destination, shape: session.shape, in: layer) else {
             return nil
         }
         return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
@@ -1015,8 +1015,8 @@ final class EditableImage {
         }
     }
 
-    /// Moves a selected pixel region, clears its source, and keeps the full
-    /// destination region inside the bitmap. Fractional selection edges round
+    /// Moves a selected pixel region, clearing its source and clipping the destination
+    /// to the bitmap. Fractional selection edges round
     /// outward so every touched pixel is included. Returns `nil` for invalid
     /// regions or unsupported floating-point bitmap formats.
     func movePixels(in selection: Selection, byX deltaX: Int, byY deltaY: Int) -> PixelOffset? {
@@ -1045,10 +1045,7 @@ final class EditableImage {
             return nil
         }
 
-        let offset = PixelOffset(
-            x: min(max(deltaX, -sourceX), imageWidth - sourceMaxX),
-            y: min(max(deltaY, -sourceY), imageHeight - sourceMaxY)
-        )
+        let offset = PixelOffset(x: deltaX, y: deltaY)
         guard offset.x != 0 || offset.y != 0 else {
             return offset
         }
@@ -1320,10 +1317,12 @@ final class EditableImage {
         guard let entry = pixelMoveHistory.nextUndo else { return false }
         switch entry {
         case let .move(move):
-            guard let previousDestinationPixels = move.previousDestinationPixels,
-                  copySelectionRegion(from: move.sourcePixels, toX: move.sourceRectangle.x, y: move.sourceRectangle.y, shape: move.shape),
-                  copyPixelRegion(from: previousDestinationPixels, toX: move.destinationRectangle.x, y: move.destinationRectangle.y) else {
+            guard copySelectionRegion(from: move.sourcePixels, toX: move.sourceRectangle.x, y: move.sourceRectangle.y, shape: move.shape) else {
                 return false
+            }
+            if let visible = visibleMoveRectangle(move.destinationRectangle) {
+                guard let previous = move.previousDestinationPixels,
+                      copyPixelRegion(from: previous, toX: visible.x, y: visible.y) else { return false }
             }
             committedStateToken = move.beforeStateToken
             publishSelectionRestore(for: move.sourceRectangle, shape: move.shape)
@@ -1394,11 +1393,11 @@ final class EditableImage {
         case let .move(move):
             guard let pixels = scaledPixels(move.sourcePixels, to: move.destinationRectangle),
                   clearSelectionRegion(move.sourceRectangle, shape: move.shape),
-                  copySelectionRegion(from: pixels, toX: move.destinationRectangle.x, y: move.destinationRectangle.y, shape: move.shape) else {
+                  copyClippedMovePixels(pixels, to: move.destinationRectangle, shape: move.shape) else {
                 return false
             }
             committedStateToken = move.afterStateToken
-            publishSelectionRestore(for: move.destinationRectangle, shape: move.shape)
+            publishMoveSelection(for: move.destinationRectangle, shape: move.shape)
         case let .crop(crop):
             return redoDocumentCrop(using: crop)
         case let .expansion(record):
@@ -3022,6 +3021,50 @@ final class EditableImage {
         return true
     }
 
+    /// Returns the part of a floating rectangle that overlaps the bitmap.
+    private func visibleMoveRectangle(_ rectangle: PixelRectangle) -> PixelRectangle? {
+        let x = max(0, rectangle.x), y = max(0, rectangle.y)
+        let right = min(bitmap.pixelsWide, rectangle.maxX), bottom = min(bitmap.pixelsHigh, rectangle.maxY)
+        guard right > x, bottom > y else { return nil }
+        return PixelRectangle(x: x, y: y, width: right - x, height: bottom - y)
+    }
+
+    /// Copies the visible portion using spans in the original, unclipped shape coordinates.
+    private func copyClippedMovePixels(_ pixels: NSBitmapImageRep, to destination: PixelRectangle,
+                                       shape: SelectionShape, in target: NSBitmapImageRep? = nil) -> Bool {
+        guard let visible = visibleMoveRectangle(destination) else { return true }
+        let target = target ?? bitmap
+        if visible == destination {
+            return copySelectionRegion(from: pixels, toX: destination.x, y: destination.y, shape: shape, in: target)
+        }
+        let left = visible.x - destination.x
+        let right = left + visible.width
+        let packed = !pixels.isPlanar && !target.isPlanar && pixels.bitsPerPixel > 0
+            && pixels.bitsPerPixel.isMultiple(of: 8) && pixels.bitsPerPixel == target.bitsPerPixel
+            && pixels.bitsPerSample == target.bitsPerSample && pixels.samplesPerPixel == target.samplesPerPixel
+            && pixels.colorSpaceName == target.colorSpaceName && pixels.bitmapFormat == target.bitmapFormat
+            && pixels.bytesPerRow >= pixels.pixelsWide * (pixels.bitsPerPixel / 8)
+            && target.bytesPerRow >= target.pixelsWide * (target.bitsPerPixel / 8)
+        for y in visible.y..<visible.maxY {
+            let row = y - destination.y
+            for span in shape.pixelSpans(row: row, width: destination.width, height: destination.height) {
+                let start = max(left, span.lowerBound), end = min(right, span.upperBound)
+                guard start < end else { continue }
+                if packed, let input = pixels.bitmapData, let output = target.bitmapData {
+                    let bytes = pixels.bitsPerPixel / 8
+                    let from = input + row * pixels.bytesPerRow + start * bytes
+                    let to = output + y * target.bytesPerRow + (destination.x + start) * bytes
+                    to.update(from: from, count: (end - start) * bytes)
+                    continue
+                }
+                let strip = PixelRectangle(x: start, y: row, width: end - start, height: 1)
+                guard let samples = makePixelRegion(from: pixels, rectangle: strip),
+                      Self.copyPixelRegion(from: samples, to: target, destinationX: destination.x + start, y: y) else { return false }
+            }
+        }
+        return true
+    }
+
     /// Applies a captured move and records the destination pixels needed to undo it.
     private func commitPixelMove(
         _ session: PixelMoveSession,
@@ -3034,39 +3077,40 @@ final class EditableImage {
 
         let source = session.sourceRectangle
         let destination = session.destinationRectangle
-        guard destination.x >= 0,
-              destination.y >= 0,
-              destination.maxX <= bitmap.pixelsWide,
-              destination.maxY <= bitmap.pixelsHigh else {
-            return false
-        }
-
         guard let pixels = scaledPixels(session.pixelRegion, to: destination) else { return false }
-        let previousDestinationPixels = makePixelRegion(from: bitmap, rectangle: destination)
+        let visible = visibleMoveRectangle(destination)
+        let previousDestinationPixels = visible.flatMap { makePixelRegion(from: bitmap, rectangle: $0) }
+        guard visible == nil || previousDestinationPixels != nil else { return false }
         guard clearSelectionRegion(source, shape: session.shape),
-              copySelectionRegion(from: pixels, toX: destination.x, y: destination.y, shape: session.shape) else {
+              copyClippedMovePixels(pixels, to: destination, shape: session.shape) else {
             clearDocumentHistory()
             return false
         }
 
         let beforeStateToken = committedStateToken
         let afterStateToken = resultingStateToken ?? UUID()
-        if let previousDestinationPixels {
-            pixelMoveHistory.record(
-                session,
-                previousDestinationPixels: previousDestinationPixels,
-                beforeStateToken: beforeStateToken,
-                afterStateToken: afterStateToken
-            )
-            if case .move? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
-        } else {
-            clearDocumentHistory()
-        }
+        pixelMoveHistory.record(
+            session,
+            previousDestinationPixels: previousDestinationPixels,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        )
+        if case .move? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
 
+        if visible != destination { publishSelectionClear() }
         committedStateToken = afterStateToken
         refreshImageWrapper()
         revision += 1
         return true
+    }
+
+    /// A clipped shape cannot be reused with the smaller visible bounds without distorting it.
+    private func publishMoveSelection(for rectangle: PixelRectangle, shape: SelectionShape) {
+        guard visibleMoveRectangle(rectangle) == rectangle else {
+            publishSelectionClear()
+            return
+        }
+        publishSelectionRestore(for: rectangle, shape: shape)
     }
 
     private func publishSelectionRestore(for rectangle: PixelRectangle, shape: SelectionShape = .rectangle) {

@@ -125,7 +125,7 @@ class FloatingPixelSession {
         updateDestination(resized)
     }
 
-    private func updateDestination(_ rectangle: PixelRectangle) {
+    fileprivate func updateDestination(_ rectangle: PixelRectangle) {
         guard rectangle != destinationRectangle else { return }
         if rectangle.width != destinationRectangle.width || rectangle.height != destinationRectangle.height {
             previewTask?.cancel()
@@ -175,6 +175,18 @@ final class PixelMoveSession: FloatingPixelSession {
     var shape: SelectionShape = .rectangle
     var sourceRectangle: PixelRectangle { initialRectangle }
     var isTransformed: Bool { destinationRectangle != sourceRectangle }
+
+    /// Moves freely beyond the canvas while retaining the original floating pixels.
+    @discardableResult
+    override func setOffset(byX x: Int, byY y: Int) -> PixelOffset {
+        // Leave room for rectangle edge arithmetic even for extreme programmatic offsets.
+        let limit = Int.max / 4
+        let dx = min(max(x, -limit), limit)
+        let dy = min(max(y, -limit), limit)
+        updateDestination(PixelRectangle(x: initialRectangle.x + dx, y: initialRectangle.y + dy,
+                                         width: destinationRectangle.width, height: destinationRectangle.height))
+        return offset
+    }
 
     /// Counts both snapshots, including row padding. Until the destination is
     /// captured, reserve the cost of a same-sized move.
