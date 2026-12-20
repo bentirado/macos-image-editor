@@ -89,6 +89,92 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         XCTAssertEqual(bounds.y + bounds.height, sourceSelection.height)
     }
 
+    /// An ellipse started in the workspace after a floating paste retains its original drag geometry.
+    func testEllipseFromMarginAfterFloatingPasteUsesUnclippedDragBounds() throws {
+        let fixture = try makeFixture(solid: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        let window = try editorWindow(in: app)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        createFullCanvasFloatingPaste(in: app, canvas: canvas, window: window)
+        app.buttons["Ellipse Select"].click()
+        let image = fittedImageRect(in: canvas.frame)
+        let start = canvasMarginPoint(in: canvas.frame, outside: image)
+        let end = CGPoint(x: image.minX + image.width * 0.75, y: image.minY + image.height * 0.75)
+        canvasCoordinate(start, in: canvas).click(forDuration: 0.1, thenDragTo: canvasCoordinate(end, in: canvas))
+        let bounds = try selectionBounds(on: canvas)
+        canvas.typeKey("c", modifierFlags: .command)
+        let data = try XCTUnwrap(NSPasteboard.general.data(forType: .png))
+        let copied = try XCTUnwrap(NSBitmapImageRep(data: data))
+        let sx = (start.x - image.minX) * 256 / image.width
+        let sy = (start.y - image.minY) * 256 / image.height
+        let ex = (end.x - image.minX) * 256 / image.width
+        let ey = (end.y - image.minY) * 256 / image.height
+        let cx = (sx + ex) / 2, cy = (sy + ey) / 2
+        let rx = abs(ex - sx) / 2, ry = abs(ey - sy) / 2
+        var mismatches = 0
+        var checked = 0
+        for y in stride(from: 2, to: copied.pixelsHigh - 2, by: 3) {
+            for x in stride(from: 2, to: copied.pixelsWide - 2, by: 3) {
+                let dx = (CGFloat(bounds.x + x) + 0.5 - cx) / rx
+                let dy = (CGFloat(bounds.y + y) + 0.5 - cy) / ry
+                let distance = dx * dx + dy * dy
+                guard abs(distance - 1) > 0.15,
+                      let color = copied.colorAt(x: x, y: y) else { continue }
+                checked += 1
+                if (color.alphaComponent > 0.5) != (distance < 1) { mismatches += 1 }
+            }
+        }
+        XCTAssertGreaterThan(checked, 0)
+        let probes = [(0, 0), (copied.pixelsWide / 2, copied.pixelsHigh / 2),
+                      (copied.pixelsWide / 4, copied.pixelsHigh / 4),
+                      (copied.pixelsWide * 3 / 4, copied.pixelsHigh * 3 / 4)]
+        let alphaSamples = probes.map { x, y in
+            "\(x),\(y)=\(String(describing: copied.colorAt(x: x, y: y)?.alphaComponent))"
+        }
+        XCTAssertLessThan(mismatches, max(1, checked / 20),
+                          "Ellipse must use original workspace origin. bounds=\(bounds), image=\(image), start=\(start), end=\(end), image points=(\(sx),\(sy))→(\(ex),\(ey)), copied=\(copied.pixelsWide)x\(copied.pixelsHigh), alpha=\(alphaSamples), checked=\(checked)")
+    }
+
+    /// A drag beginning in the workspace creates an image-clipped selection.
+    func testDraggingFromMarginCreatesSelectionInsideImage() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launch()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        _ = try editorWindow(in: app)
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        app.buttons["Select"].click()
+        let image = fittedImageRect(in: canvas.frame)
+        let margin = canvasMarginPoint(in: canvas.frame, outside: image)
+        let end = CGPoint(x: image.minX + image.width * 0.65, y: image.minY + image.height * 0.65)
+        canvasCoordinate(margin, in: canvas).click(
+            forDuration: 0.1, thenDragTo: canvasCoordinate(end, in: canvas)
+        )
+        let selection = try selectionBounds(on: canvas)
+        XCTAssertGreaterThan(selection.width, 0)
+        XCTAssertGreaterThan(selection.height, 0)
+        XCTAssertGreaterThanOrEqual(selection.x, 0)
+        XCTAssertGreaterThanOrEqual(selection.y, 0)
+        XCTAssertLessThanOrEqual(selection.x + selection.width, 256)
+        XCTAssertLessThanOrEqual(selection.y + selection.height, 256)
+        XCTAssertTrue(selection.x == 0 || selection.y == 0
+            || selection.x + selection.width == 256 || selection.y + selection.height == 256)
+    }
+
     /// A click in the canvas view's margin commits a paste covering the entire displayed image.
     func testClickingCanvasMarginCommitsFullCanvasPasteWithoutCreatingSelection() throws {
         let fixture = try makeFixture()
@@ -334,7 +420,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let url: URL
     }
 
-    private func makeFixture() throws -> Fixture {
+    private func makeFixture(solid: Bool = false) throws -> Fixture {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ClipboardPasteRegression-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -355,7 +441,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let clear = NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 0)
         for y in 0..<256 {
             for x in 0..<256 {
-                bitmap.setColor(clear, atX: x, y: y)
+                bitmap.setColor(solid ? NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1) : clear, atX: x, y: y)
             }
         }
         for y in 40..<70 {

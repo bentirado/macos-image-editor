@@ -1,15 +1,28 @@
 import Foundation
+import CoreGraphics
 
 /// The boundary used to select pixels within the selection bounds.
 enum SelectionShape: Equatable {
     case rectangle
     case ellipse
+    /// An ellipse whose original bounds extend beyond the selection bounds, in normalized coordinates.
+    case clippedEllipse(CGRect)
     /// A closed polygon with points normalized to the selection's bounds.
     case lasso([CGPoint])
 
     /// Returns the selected pixel-center spans on a local row.
     func pixelSpans(row: Int, width: Int, height: Int) -> [Range<Int>] {
         guard width > 0, height > 0, row >= 0, row < height else { return [] }
+        if case let .clippedEllipse(rect) = self {
+            let y = (Double(row) + 0.5) / Double(height)
+            guard rect.width > 0, rect.height > 0 else { return [] }
+            let dy = (y - rect.midY) / (rect.height / 2)
+            guard abs(dy) <= 1 else { return [] }
+            let radius = rect.width / 2 * sqrt(max(0, 1 - dy * dy))
+            let left = max(0, min(width, Int(ceil((rect.midX - radius) * Double(width) - 0.5))))
+            let right = max(left, min(width, Int(floor((rect.midX + radius) * Double(width) - 0.5)) + 1))
+            return left < right ? [left..<right] : []
+        }
         guard case let .lasso(points) = self else {
             let span = pixelSpan(row: row, width: width, height: height)
             return span.isEmpty ? [] : [span]
@@ -65,6 +78,45 @@ struct Selection {
     let geometry: SelectionGeometry
     var shape: SelectionShape = .rectangle
 
+    /// Intersects the selection with the image, preserving the original shape's membership.
+    func clipped(toImageWidth width: Double, height: Double) -> Selection? {
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              x.isFinite, y.isFinite else { return nil }
+        let left = max(0, x), top = max(0, y)
+        let right = min(width, x + geometry.width), bottom = min(height, y + geometry.height)
+        guard let bounds = SelectionGeometry(width: right - left, height: bottom - top) else { return nil }
+        if left == x, top == y, right == x + geometry.width, bottom == y + geometry.height { return self }
+        func remap(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: (x + point.x * geometry.width - left) / bounds.width,
+                    y: (y + point.y * geometry.height - top) / bounds.height)
+        }
+        let clippedShape: SelectionShape
+        switch shape {
+        case .rectangle: clippedShape = .rectangle
+        case .ellipse:
+            let origin = remap(.zero)
+            clippedShape = .clippedEllipse(CGRect(x: origin.x, y: origin.y, width: geometry.width / bounds.width, height: geometry.height / bounds.height))
+        case let .clippedEllipse(rect):
+            let origin = remap(rect.origin)
+            clippedShape = .clippedEllipse(CGRect(x: origin.x, y: origin.y, width: rect.width * geometry.width / bounds.width, height: rect.height * geometry.height / bounds.height))
+        case let .lasso(points): clippedShape = .lasso(points.map(remap))
+        }
+        if case let .clippedEllipse(rect) = clippedShape {
+            let dx = max(0, max(-rect.midX, rect.midX - 1)) / (rect.width / 2)
+            let dy = max(0, max(-rect.midY, rect.midY - 1)) / (rect.height / 2)
+            guard dx * dx + dy * dy < 1 else { return nil }
+        }
+        if case let .lasso(points) = clippedShape {
+            guard let first = points.first, points.count >= 3 else { return nil }
+            let path = CGMutablePath()
+            path.move(to: first)
+            for point in points.dropFirst() { path.addLine(to: point) }
+            path.closeSubpath()
+            guard !path.intersection(CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: nil), using: .evenOdd).isEmpty else { return nil }
+        }
+        return Selection(x: left, y: top, geometry: bounds, shape: clippedShape)
+    }
+
     /// Returns whether an image-space point lies inside or on this boundary.
     func contains(imagePoint point: CGPoint) -> Bool {
         let pointX = Double(point.x)
@@ -74,6 +126,12 @@ struct Selection {
             && pointX <= x + geometry.width
             && pointY >= y
             && pointY <= y + geometry.height else { return false }
+        if case let .clippedEllipse(rect) = shape {
+            guard rect.width > 0, rect.height > 0 else { return false }
+            let dx = ((pointX - x) / geometry.width - rect.midX) / (rect.width / 2)
+            let dy = ((pointY - y) / geometry.height - rect.midY) / (rect.height / 2)
+            return dx * dx + dy * dy <= 1
+        }
         if case let .lasso(points) = shape {
             let p = CGPoint(x: (pointX - x) / geometry.width, y: (pointY - y) / geometry.height)
             guard points.count >= 3 else { return false }

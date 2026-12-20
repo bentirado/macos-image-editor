@@ -50,13 +50,25 @@ final class ImageCanvasView: NSView {
             if oldValue !== editableImage {
                 clearSelection()
                 dragOperation = nil
+                creationPreview = nil
+                lassoPoints.removeAll(keepingCapacity: true)
                 lastAppliedSelectionRestoreVersion = editableImage?.selectionRestoreVersion ?? 0
             }
             needsDisplay = true
         }
     }
     var onSelectionChange: ((Selection?) -> Void)?
-    var tool: CanvasTool = .selection
+    var tool: CanvasTool = .selection {
+        didSet {
+            if oldValue != tool, case .create? = dragOperation {
+                dragOperation = nil
+                creationPreview = nil
+                lassoPoints.removeAll(keepingCapacity: true)
+                clearSelection()
+                needsDisplay = true
+            }
+        }
+    }
     
     private let selectionManager = SelectionManager()
     private enum DragOperation {
@@ -76,6 +88,8 @@ final class ImageCanvasView: NSView {
     private let resizeHandleSize: CGFloat = 8
     private var dragOperation: DragOperation?
     private var lassoPoints: [CGPoint] = []
+    /// Unclipped outline shown only while creating a selection.
+    private var creationPreview: Selection?
     private var spacebarIsDown = false
     private var lastAppliedSelectionRestoreVersion = 0
     private var floatingPixelMove: PixelMoveSession? {
@@ -137,6 +151,8 @@ final class ImageCanvasView: NSView {
         // Committing publishes an outline for history. The new selection supersedes it.
         lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
         dragOperation = nil
+        creationPreview = nil
+        lassoPoints.removeAll(keepingCapacity: true)
         selectionManager.createSelection(
             x: 0, y: 0,
             width: Double(editableImage.bitmap.pixelsWide),
@@ -174,6 +190,14 @@ final class ImageCanvasView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, case .create? = dragOperation {
+            dragOperation = nil
+            creationPreview = nil
+            lassoPoints.removeAll(keepingCapacity: true)
+            clearSelection()
+            needsDisplay = true
+            return
+        }
         if (event.keyCode == 51 || event.keyCode == 117),
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            let selection = selectionManager.selection, let editableImage {
@@ -221,6 +245,8 @@ final class ImageCanvasView: NSView {
 
         lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
         dragOperation = nil
+        creationPreview = nil
+        lassoPoints.removeAll(keepingCapacity: true)
         selectionManager.restoreSelection(editableImage.selectionAfterHistoryAction)
         notifySelectionValueChanged()
         needsDisplay = true
@@ -313,6 +339,7 @@ final class ImageCanvasView: NSView {
         }
         
         if !lassoPoints.isEmpty, let geometry = displayGeometry {
+            NSGraphicsContext.saveGraphicsState()
             let path = NSBezierPath()
             for (index, point) in lassoPoints.enumerated() {
                 let canvasPoint = geometry.canvasPoint(fromImagePoint: point)
@@ -321,6 +348,19 @@ final class ImageCanvasView: NSView {
             NSColor.controlAccentColor.setStroke()
             path.lineWidth = 2
             path.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+            return
+        }
+        if let preview = creationPreview, let geometry = displayGeometry {
+            let rect = NSRect(x: geometry.x + preview.x * geometry.scale,
+                              y: geometry.y + geometry.height - (preview.y + preview.geometry.height) * geometry.scale,
+                              width: preview.geometry.width * geometry.scale,
+                              height: preview.geometry.height * geometry.scale)
+            let path = selectionPath(shape: preview.shape, in: rect)
+            NSColor.controlAccentColor.setStroke()
+            path.lineWidth = 2
+            path.stroke()
+            return
         }
         guard let selection = selectionManager.selection else {
             if image == nil {
@@ -379,6 +419,7 @@ final class ImageCanvasView: NSView {
     
     override func mouseDown(with event: NSEvent) {
         dragOperation = nil
+        creationPreview = nil
         lassoPoints.removeAll(keepingCapacity: true)
         window?.makeFirstResponder(self)
         let canvasPoint = convert(event.locationInWindow, from: nil)
@@ -389,6 +430,8 @@ final class ImageCanvasView: NSView {
 
         guard let geometry = displayGeometry else {
             dragOperation = nil
+            creationPreview = nil
+            lassoPoints.removeAll(keepingCapacity: true)
             return
         }
 
@@ -427,7 +470,7 @@ final class ImageCanvasView: NSView {
             imagePoint = pointInImage
         } else if editableImage?.floatingPixelPaste != nil || floatingPixelMove != nil {
             // A margin click should settle a floating edit even when it covers the whole image.
-            imagePoint = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint)
+            imagePoint = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
         } else if let selection = selectionManager.selection,
                   resizeCorner(at: canvasPoint, for: selection, using: geometry) != nil {
             // Handle halves can extend into the margin. Start at the image edge so
@@ -438,7 +481,7 @@ final class ImageCanvasView: NSView {
                 clearSelection()
                 needsDisplay = true
             }
-            return
+            imagePoint = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
         }
         guard let imagePoint else { return }
 
@@ -544,6 +587,7 @@ final class ImageCanvasView: NSView {
         if tool == .lassoSelection, case .create? = dragOperation {
             finishLasso()
         }
+        creationPreview = nil
 
         draggedPixels?.prepareSettledPreview { [weak self] in
             self?.needsDisplay = true
@@ -559,6 +603,9 @@ final class ImageCanvasView: NSView {
 
     /// Oversized paste handles can start outside the image. Preserve their full pointer delta.
     private func dragImagePoint(_ point: CGPoint, using geometry: ImageDisplayGeometry) -> CGPoint? {
+        if case .create? = dragOperation {
+            return geometry.unboundedImagePoint(fromCanvasPoint: point)
+        }
         if case let .transformPixels(_, _, _, _, session) = dragOperation, session is PixelMoveSession {
             return geometry.unboundedImagePoint(fromCanvasPoint: point)
         }
@@ -601,17 +648,21 @@ final class ImageCanvasView: NSView {
             let width = abs(endpoint.x - startPoint.x)
             let height = abs(endpoint.y - startPoint.y)
 
-            guard width > 0, height > 0 else {
+            guard let bounds = SelectionGeometry(width: Double(width), height: Double(height)) else {
+                creationPreview = nil
+                clearSelection()
+                needsDisplay = true
                 return
             }
 
-            selectionManager.createSelection(
+            let selection = Selection(
                 x: Double(x),
                 y: Double(y),
-                width: Double(width),
-                height: Double(height),
+                geometry: bounds,
                 shape: tool == .ellipseSelection ? .ellipse : .rectangle
             )
+            creationPreview = selection
+            selectionManager.restoreSelection(selection.clipped(toImageWidth: geometry.imageWidth, height: geometry.imageHeight))
         case let .move(startPoint, selectionOrigin):
             selectionManager.moveSelection(
                 toX: Double(selectionOrigin.x + currentPoint.x - startPoint.x),
@@ -678,8 +729,9 @@ final class ImageCanvasView: NSView {
         let points = lassoPoints.map {
             CGPoint(x: ($0.x - left) / width, y: ($0.y - top) / height)
         }
-        selectionManager.createSelection(x: Double(left), y: Double(top), width: Double(width),
-                                         height: Double(height), shape: .lasso(points))
+        guard let bounds = SelectionGeometry(width: Double(width), height: Double(height)), let geometry = displayGeometry else { return }
+        let selection = Selection(x: Double(left), y: Double(top), geometry: bounds, shape: .lasso(points))
+        selectionManager.restoreSelection(selection.clipped(toImageWidth: geometry.imageWidth, height: geometry.imageHeight))
         notifySelectionValueChanged()
     }
 
@@ -688,6 +740,13 @@ final class ImageCanvasView: NSView {
         switch shape {
         case .rectangle: return NSBezierPath(rect: rect)
         case .ellipse: return NSBezierPath(ovalIn: rect)
+        case let .clippedEllipse(bounds):
+            let ellipse = NSRect(x: rect.minX + bounds.minX * rect.width,
+                                 y: rect.maxY - bounds.maxY * rect.height,
+                                 width: bounds.width * rect.width, height: bounds.height * rect.height)
+            let path = CGPath(ellipseIn: ellipse, transform: nil)
+                .intersection(CGPath(rect: rect, transform: nil))
+            return NSBezierPath(cgPath: path)
         case let .lasso(points):
             let path = NSBezierPath()
             for (index, point) in points.enumerated() {
@@ -696,7 +755,9 @@ final class ImageCanvasView: NSView {
             }
             path.close()
             path.windingRule = .evenOdd
-            return path
+            if points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) { return path }
+            let clipped = path.cgPath.intersection(CGPath(rect: rect, transform: nil), using: .evenOdd)
+            return NSBezierPath(cgPath: clipped)
         }
     }
 
