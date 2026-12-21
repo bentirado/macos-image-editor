@@ -5,6 +5,44 @@ import XCTest
 /// Tests undo and redo behavior for committed and floating pixel moves.
 final class PixelMoveHistoryTests: XCTestCase {
 
+    /// Transparent samples leave the destination visible while selected opaque samples move.
+    func testMovingTransparentAndTranslucentPixelsCompositesOverDestination() throws {
+        let shapes: [SelectionShape] = [
+            .rectangle, .ellipse,
+            .lasso([CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)])
+        ]
+        for shape in shapes {
+            let image = try makeEditableImage(width: 12, height: 4)
+            let blue = NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1)
+            let translucent = NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 0.5)
+            for y in 0..<4 {
+                for x in 0..<12 { image.bitmap.setColor(blue, atX: x, y: y) }
+                image.bitmap.setColor(.clear, atX: 1, y: y)
+                image.bitmap.setColor(translucent, atX: 2, y: y)
+            }
+            let original = try (0..<4).flatMap { y in try (0..<12).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+            let selection = Selection(x: 0, y: 0, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: shape)
+            let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+            move.setOffset(byX: 6, byY: 0)
+            image.setFloatingPixelMove(move)
+            let preview = try XCTUnwrap(image.compositedBitmap(forPixelMovePreview: move))
+            XCTAssertEqual(try pixelSamples(preview, x: 7, y: 1), original[12 + 7])
+            let blend = try pixelSamples(preview, x: 8, y: 1)
+            XCTAssertGreaterThan(blend[0], 80)
+            XCTAssertGreaterThan(blend[2], 80)
+            XCTAssertEqual(blend[3], 255)
+            XCTAssertEqual(try pixelSamples(preview, x: 1, y: 1)[3], 0)
+            XCTAssertTrue(image.commitFloatingPixelMove())
+            XCTAssertEqual(try pixelSamples(image.bitmap, x: 7, y: 1), original[12 + 7])
+            XCTAssertEqual(try pixelSamples(image.bitmap, x: 8, y: 1), blend)
+            let committed = try (0..<4).flatMap { y in try (0..<12).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+            XCTAssertTrue(image.undoPixelMove())
+            XCTAssertEqual(try (0..<4).flatMap { y in try (0..<12).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, original)
+            XCTAssertTrue(image.redoPixelMove())
+            XCTAssertEqual(try (0..<4).flatMap { y in try (0..<12).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, committed)
+        }
+    }
+
     /// Rotating a floating paste previews and commits the same pixels and supports history.
     func testRotatedPastePreviewCommitAndHistory() throws {
         let image = try makeEditableImage(width: 8, height: 6)

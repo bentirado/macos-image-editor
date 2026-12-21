@@ -313,7 +313,7 @@ final class EditableImage {
         guard let destination = moveRaster(session) else { return nil }
         guard let layer = Self.makeBitmapCopy(from: bitmap),
               clearSelectionRegion(session.sourceRectangle, shape: session.shape, in: layer),
-              applyMoveRaster(destination, rotated: session.rotationRadians != 0, in: layer) else {
+              applyMoveRaster(destination, in: layer) else {
             return nil
         }
         return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
@@ -1407,7 +1407,7 @@ final class EditableImage {
                 RotatedMove(rectangle: move.destinationRectangle, shape: move.shape, pixels: $0)
             }
             guard let destination, clearSelectionRegion(move.sourceRectangle, shape: move.shape),
-                  applyMoveRaster(destination, rotated: move.renderedMove != nil) else {
+                  applyMoveRaster(destination) else {
                 return false
             }
             committedStateToken = move.afterStateToken
@@ -3053,42 +3053,6 @@ final class EditableImage {
         return PixelRectangle(x: x, y: y, width: right - x, height: bottom - y)
     }
 
-    /// Copies the visible portion using spans in the original, unclipped shape coordinates.
-    private func copyClippedMovePixels(_ pixels: NSBitmapImageRep, to destination: PixelRectangle,
-                                       shape: SelectionShape, in target: NSBitmapImageRep? = nil) -> Bool {
-        guard let visible = visibleMoveRectangle(destination) else { return true }
-        let target = target ?? bitmap
-        if visible == destination {
-            return copySelectionRegion(from: pixels, toX: destination.x, y: destination.y, shape: shape, in: target)
-        }
-        let left = visible.x - destination.x
-        let right = left + visible.width
-        let packed = !pixels.isPlanar && !target.isPlanar && pixels.bitsPerPixel > 0
-            && pixels.bitsPerPixel.isMultiple(of: 8) && pixels.bitsPerPixel == target.bitsPerPixel
-            && pixels.bitsPerSample == target.bitsPerSample && pixels.samplesPerPixel == target.samplesPerPixel
-            && pixels.colorSpaceName == target.colorSpaceName && pixels.bitmapFormat == target.bitmapFormat
-            && pixels.bytesPerRow >= pixels.pixelsWide * (pixels.bitsPerPixel / 8)
-            && target.bytesPerRow >= target.pixelsWide * (target.bitsPerPixel / 8)
-        for y in visible.y..<visible.maxY {
-            let row = y - destination.y
-            for span in shape.pixelSpans(row: row, width: destination.width, height: destination.height) {
-                let start = max(left, span.lowerBound), end = min(right, span.upperBound)
-                guard start < end else { continue }
-                if packed, let input = pixels.bitmapData, let output = target.bitmapData {
-                    let bytes = pixels.bitsPerPixel / 8
-                    let from = input + row * pixels.bytesPerRow + start * bytes
-                    let to = output + y * target.bytesPerRow + (destination.x + start) * bytes
-                    to.update(from: from, count: (end - start) * bytes)
-                    continue
-                }
-                let strip = PixelRectangle(x: start, y: row, width: end - start, height: 1)
-                guard let samples = makePixelRegion(from: pixels, rectangle: strip),
-                      Self.copyPixelRegion(from: samples, to: target, destinationX: destination.x + start, y: y) else { return false }
-            }
-        }
-        return true
-    }
-
     /// Produces the destination raster only when exporting or committing a move.
     private func moveRaster(_ session: PixelMoveSession) -> RotatedMove? {
         guard let pixels = scaledPixels(session.pixelRegion, to: session.destinationRectangle) else { return nil }
@@ -3099,11 +3063,8 @@ final class EditableImage {
                                   shape: session.shape, radians: session.rotationRadians)
     }
 
-    /// Blends interpolated rotation edges over the destination after clearing the source.
-    private func applyMoveRaster(_ raster: RotatedMove, rotated: Bool, in target: NSBitmapImageRep? = nil) -> Bool {
-        guard rotated else {
-            return copyClippedMovePixels(raster.pixels, to: raster.rectangle, shape: raster.shape, in: target)
-        }
+    /// Blends the masked selection over the destination after clearing the source.
+    private func applyMoveRaster(_ raster: RotatedMove, in target: NSBitmapImageRep? = nil) -> Bool {
         guard let visible = visibleMoveRectangle(raster.rectangle) else { return true }
         let local = PixelRectangle(x: visible.x - raster.rectangle.x, y: visible.y - raster.rectangle.y,
                                    width: visible.width, height: visible.height)
@@ -3130,7 +3091,7 @@ final class EditableImage {
         let previousDestinationPixels = visible.flatMap { makePixelRegion(from: bitmap, rectangle: $0) }
         guard visible == nil || previousDestinationPixels != nil else { return false }
         guard clearSelectionRegion(source, shape: session.shape),
-              applyMoveRaster(raster, rotated: session.rotationRadians != 0) else {
+              applyMoveRaster(raster) else {
             clearDocumentHistory()
             return false
         }

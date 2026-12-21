@@ -879,8 +879,7 @@ final class ImageCanvasView: NSView {
         }
 
         exclude(move.sourceRectangle)
-        // Rotated pixels are blended over the destination, including their interpolated edges.
-        if move.rotationRadians == 0 { exclude(move.destinationRectangle) }
+        // Floating pixels blend over the destination, including transparent samples.
         editableImage?.activeLayerImage.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1)
     }
 

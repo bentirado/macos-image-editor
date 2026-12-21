@@ -29,7 +29,7 @@ final class PixelResizeTests: XCTestCase {
         }
     }
 
-    func testMovedPixelsRestoredToOriginalSizeStillReplaceTheDestinationInPreviewAndExport() throws {
+    func testMovedPixelsRestoredToOriginalSizeBlendOverDestinationInPreviewAndExport() throws {
         let canvas = try CanvasFixture()
         let background = canvas.image.bitmap
         let layer = canvas.image.addLayer(name: "Cutout")
@@ -55,12 +55,19 @@ final class PixelResizeTests: XCTestCase {
         let exported = try canvas.export()
         XCTAssertTrue(canvas.image.commitFloatingPixelMove())
         let committed = try canvas.snapshot()
-        assertColor(clear, atX: 9, y: 4, in: layer.bitmap)
+        assertColor(green, atX: 9, y: 4, in: layer.bitmap)
         XCTAssertEqual(samples(exported), samples(try canvas.export()))
         let visibleBackground = try canvas.displayColor(in: committed, at: CGPoint(x: 9, y: 4))
-        XCTAssertGreaterThan(visibleBackground.blueComponent, 0.9)
+        XCTAssertGreaterThan(visibleBackground.greenComponent, 0.9)
         let floatingBackground = try canvas.displayColor(in: preview, at: CGPoint(x: 9, y: 4))
-        XCTAssertEqual(floatingBackground.blueComponent, visibleBackground.blueComponent, accuracy: 0.05)
+        XCTAssertEqual(floatingBackground.greenComponent, visibleBackground.greenComponent, accuracy: 0.05)
+        let blended = try canvas.displayColor(in: committed, at: CGPoint(x: 10, y: 4))
+        let floatingBlend = try canvas.displayColor(in: preview, at: CGPoint(x: 10, y: 4))
+        XCTAssertGreaterThan(blended.redComponent, 0.2)
+        XCTAssertGreaterThan(blended.greenComponent, 0.2)
+        // Window rendering and the bitmap may use different color profiles.
+        XCTAssertGreaterThan(floatingBlend.redComponent, 0.2)
+        XCTAssertGreaterThan(floatingBlend.greenComponent, 0.2)
     }
 
     func testSettledOnePixelResizeShowsOneSampleAtHighZoom() throws {
