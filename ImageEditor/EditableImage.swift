@@ -310,11 +310,10 @@ final class EditableImage {
     /// The source layers are read only; the preview is assembled into a separate bitmap.
     func compositedBitmap(forPixelMovePreview session: PixelMoveSession) -> NSBitmapImageRep? {
         guard session.isTransformed else { return compositedBitmap() }
-        let destination = session.destinationRectangle
+        guard let destination = moveRaster(session) else { return nil }
         guard let layer = Self.makeBitmapCopy(from: bitmap),
               clearSelectionRegion(session.sourceRectangle, shape: session.shape, in: layer),
-              let pixels = scaledPixels(session.pixelRegion, to: destination),
-              copyClippedMovePixels(pixels, to: destination, shape: session.shape, in: layer) else {
+              applyMoveRaster(destination, rotated: session.rotationRadians != 0, in: layer) else {
             return nil
         }
         return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
@@ -322,11 +321,13 @@ final class EditableImage {
 
     /// Composites a paste on a private copy of its own layer, below any upper layers.
     func compositedBitmap(forPixelPastePreview session: PixelPasteSession) -> NSBitmapImageRep? {
-        guard let layer = Self.makeBitmapCopy(from: bitmap),
-              let pixels = pastePixels(for: session),
+        guard let raster = pasteRaster(session),
+              let visible = visibleMoveRectangle(raster.rectangle),
+              let layer = Self.makeBitmapCopy(from: bitmap),
+              let pixels = pastePixels(raster, visible: visible),
               Self.copyPixelRegion(
                 from: pixels, to: layer,
-                destinationX: session.visibleRectangle.x, y: session.visibleRectangle.y
+                destinationX: visible.x, y: visible.y
               ) else { return nil }
         return makeCompositeBitmap(excludingActiveLayerRegion: nil, throughLayerIndex: nil, previewLayer: layer)
     }
@@ -1184,21 +1185,32 @@ final class EditableImage {
     @discardableResult
     func commitFloatingPixelPaste() -> Bool {
         guard let session = floatingPixelPaste else { return true }
-        let visible = session.visibleRectangle
-        guard ensureAlphaChannel(),
+        guard let raster = pasteRaster(session),
+              let visible = visibleMoveRectangle(raster.rectangle),
+              ensureAlphaChannel(),
               let previousPixels = makePixelRegion(from: bitmap, rectangle: visible) else {
             return false
         }
 
-        guard let compositedPixels = pastePixels(for: session, previousPixels: previousPixels),
+        guard let compositedPixels = pastePixels(raster, visible: visible, previousPixels: previousPixels),
               copyPixelRegion(from: compositedPixels, toX: visible.x, y: visible.y) else {
             return false
         }
 
         let beforeStateToken = committedStateToken
         let afterStateToken = session.stateToken
+        let outlineShape: SelectionShape
+        if case let .lasso(points) = raster.shape, visible != raster.rectangle {
+            outlineShape = .lasso(points.map {
+                CGPoint(x: ($0.x * Double(raster.rectangle.width) + Double(raster.rectangle.x - visible.x)) / Double(visible.width),
+                        y: ($0.y * Double(raster.rectangle.height) + Double(raster.rectangle.y - visible.y)) / Double(visible.height))
+            })
+        } else {
+            outlineShape = raster.shape
+        }
         pixelMoveHistory.recordPaste(
             rectangle: visible,
+            shape: outlineShape,
             pastedPixels: compositedPixels,
             previousDestinationPixels: previousPixels,
             beforeStateToken: beforeStateToken,
@@ -1208,7 +1220,7 @@ final class EditableImage {
         if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
         committedStateToken = afterStateToken
         floatingPixelPaste = nil
-        publishSelectionRestore(for: visible)
+        publishSelectionRestore(for: visible, shape: outlineShape)
         refreshImageWrapper()
         revision += 1
         return true
@@ -1320,7 +1332,7 @@ final class EditableImage {
             guard copySelectionRegion(from: move.sourcePixels, toX: move.sourceRectangle.x, y: move.sourceRectangle.y, shape: move.shape) else {
                 return false
             }
-            if let visible = visibleMoveRectangle(move.destinationRectangle) {
+            if let visible = visibleMoveRectangle(move.affectedRectangle) {
                 guard let previous = move.previousDestinationPixels,
                       copyPixelRegion(from: previous, toX: visible.x, y: visible.y) else { return false }
             }
@@ -1337,7 +1349,7 @@ final class EditableImage {
             guard let previous = paste.pixelsBeforePaste(),
                   copyPixelRegion(from: previous, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
             committedStateToken = paste.beforeStateToken
-            publishSelectionRestore(for: paste.rectangle)
+            publishSelectionRestore(for: paste.rectangle, shape: paste.shape)
         }
 
         pixelMoveHistory.didUndo()
@@ -1391,13 +1403,15 @@ final class EditableImage {
         guard let entry = pixelMoveHistory.nextRedo else { return false }
         switch entry {
         case let .move(move):
-            guard let pixels = scaledPixels(move.sourcePixels, to: move.destinationRectangle),
-                  clearSelectionRegion(move.sourceRectangle, shape: move.shape),
-                  copyClippedMovePixels(pixels, to: move.destinationRectangle, shape: move.shape) else {
+            let destination = move.renderedMove ?? scaledPixels(move.sourcePixels, to: move.destinationRectangle).map {
+                RotatedMove(rectangle: move.destinationRectangle, shape: move.shape, pixels: $0)
+            }
+            guard let destination, clearSelectionRegion(move.sourceRectangle, shape: move.shape),
+                  applyMoveRaster(destination, rotated: move.renderedMove != nil) else {
                 return false
             }
             committedStateToken = move.afterStateToken
-            publishMoveSelection(for: move.destinationRectangle, shape: move.shape)
+            publishMoveSelection(for: destination.rectangle, shape: destination.shape)
         case let .crop(crop):
             return redoDocumentCrop(using: crop)
         case let .expansion(record):
@@ -1411,7 +1425,7 @@ final class EditableImage {
         case let .paste(paste):
             guard copyPixelRegion(from: paste.pastedPixels, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
             committedStateToken = paste.afterStateToken
-            publishSelectionRestore(for: paste.rectangle)
+            publishSelectionRestore(for: paste.rectangle, shape: paste.shape)
         }
 
         pixelMoveHistory.didRedo()
@@ -2731,14 +2745,24 @@ final class EditableImage {
         return initialResult
     }
 
+    /// Prepares the destination raster for a paste, including any rotation.
+    private func pasteRaster(_ session: PixelPasteSession) -> RotatedMove? {
+        let destination = session.destinationRectangle
+        guard let pixels = scaledPixels(session.pixelRegion, to: destination) else { return nil }
+        if session.rotationRadians == 0 {
+            return RotatedMove(rectangle: destination, shape: .rectangle, pixels: pixels)
+        }
+        return RotatedMove.render(pixels, rectangle: destination, shape: .rectangle, radians: session.rotationRadians)
+    }
+
     /// Composites once at the destination size, retaining the transparent-layer fast path.
     private func pastePixels(
-        for session: PixelPasteSession,
+        _ raster: RotatedMove,
+        visible: PixelRectangle,
         previousPixels: NSBitmapImageRep? = nil
     ) -> NSBitmapImageRep? {
-        let destination = session.destinationRectangle
-        let visible = session.visibleRectangle
-        guard let scaled = scaledPixels(session.pixelRegion, to: destination) else { return nil }
+        let destination = raster.rectangle
+        let scaled = raster.pixels
         let pixels: NSBitmapImageRep
         if visible == destination {
             pixels = scaled
@@ -3065,6 +3089,30 @@ final class EditableImage {
         return true
     }
 
+    /// Produces the destination raster only when exporting or committing a move.
+    private func moveRaster(_ session: PixelMoveSession) -> RotatedMove? {
+        guard let pixels = scaledPixels(session.pixelRegion, to: session.destinationRectangle) else { return nil }
+        if session.rotationRadians == 0 {
+            return RotatedMove(rectangle: session.destinationRectangle, shape: session.shape, pixels: pixels)
+        }
+        return RotatedMove.render(pixels, rectangle: session.destinationRectangle,
+                                  shape: session.shape, radians: session.rotationRadians)
+    }
+
+    /// Blends interpolated rotation edges over the destination after clearing the source.
+    private func applyMoveRaster(_ raster: RotatedMove, rotated: Bool, in target: NSBitmapImageRep? = nil) -> Bool {
+        guard rotated else {
+            return copyClippedMovePixels(raster.pixels, to: raster.rectangle, shape: raster.shape, in: target)
+        }
+        guard let visible = visibleMoveRectangle(raster.rectangle) else { return true }
+        let local = PixelRectangle(x: visible.x - raster.rectangle.x, y: visible.y - raster.rectangle.y,
+                                   width: visible.width, height: visible.height)
+        let destination = target ?? bitmap
+        guard let pixels = makePixelRegion(from: raster.pixels, rectangle: local),
+              let composite = makeSourceOverRegion(pixels, over: destination, at: visible) else { return false }
+        return Self.copyPixelRegion(from: composite, to: destination, destinationX: visible.x, y: visible.y)
+    }
+
     /// Applies a captured move and records the destination pixels needed to undo it.
     private func commitPixelMove(
         _ session: PixelMoveSession,
@@ -3076,13 +3124,13 @@ final class EditableImage {
         }
 
         let source = session.sourceRectangle
-        let destination = session.destinationRectangle
-        guard let pixels = scaledPixels(session.pixelRegion, to: destination) else { return false }
+        guard let raster = moveRaster(session) else { return false }
+        let destination = raster.rectangle
         let visible = visibleMoveRectangle(destination)
         let previousDestinationPixels = visible.flatMap { makePixelRegion(from: bitmap, rectangle: $0) }
         guard visible == nil || previousDestinationPixels != nil else { return false }
         guard clearSelectionRegion(source, shape: session.shape),
-              copyClippedMovePixels(pixels, to: destination, shape: session.shape) else {
+              applyMoveRaster(raster, rotated: session.rotationRadians != 0) else {
             clearDocumentHistory()
             return false
         }
@@ -3092,12 +3140,17 @@ final class EditableImage {
         pixelMoveHistory.record(
             session,
             previousDestinationPixels: previousDestinationPixels,
+            renderedMove: session.rotationRadians == 0 ? nil : raster,
             beforeStateToken: beforeStateToken,
             afterStateToken: afterStateToken
         )
         if case .move? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
 
-        if visible != destination { publishSelectionClear() }
+        if visible != destination {
+            publishSelectionClear()
+        } else if session.rotationRadians != 0 {
+            publishMoveSelection(for: destination, shape: raster.shape)
+        }
         committedStateToken = afterStateToken
         refreshImageWrapper()
         revision += 1

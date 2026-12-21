@@ -60,8 +60,21 @@ class FloatingPixelSession {
     fileprivate let imageWidth: Int
     fileprivate let imageHeight: Int
     private(set) var destinationRectangle: PixelRectangle
-    private(set) var stateToken = UUID()
-    private var savedDestination: (rectangle: PixelRectangle, token: UUID)?
+    fileprivate(set) var stateToken = UUID()
+    private var savedDestination: (rectangle: PixelRectangle, rotation: Double, token: UUID)?
+    private(set) var rotationRadians: Double = 0
+    var rotationState: Double { rotationRadians }
+
+    /// Sets an absolute clockwise rotation about the destination center.
+    func setRotation(radians: Double) {
+        guard radians.isFinite else { return }
+        let turn = 2 * Double.pi
+        var angle = radians.truncatingRemainder(dividingBy: turn)
+        if abs(angle) < 0.00000001 || abs(abs(angle) - turn) < 0.00000001 { angle = 0 }
+        guard angle != rotationRadians else { return }
+        rotationRadians = angle
+        updateStateToken()
+    }
 
     var offset: PixelOffset {
         PixelOffset(x: destinationRectangle.x - initialRectangle.x, y: destinationRectangle.y - initialRectangle.y)
@@ -133,7 +146,12 @@ class FloatingPixelSession {
             resizedPreview = nil
         }
         destinationRectangle = rectangle
-        if let savedDestination, savedDestination.rectangle == rectangle {
+        updateStateToken()
+    }
+
+    fileprivate func updateStateToken() {
+        if let savedDestination, savedDestination.rectangle == destinationRectangle,
+           savedDestination.rotation == rotationState {
             stateToken = savedDestination.token
         } else {
             stateToken = UUID()
@@ -163,7 +181,7 @@ class FloatingPixelSession {
 
     /// Tracks the visible rectangle when a floating preview is saved.
     func markDestinationSaved() -> UUID {
-        savedDestination = (destinationRectangle, stateToken)
+        savedDestination = (destinationRectangle, rotationState, stateToken)
         return stateToken
     }
 
@@ -174,7 +192,8 @@ class FloatingPixelSession {
 final class PixelMoveSession: FloatingPixelSession {
     var shape: SelectionShape = .rectangle
     var sourceRectangle: PixelRectangle { initialRectangle }
-    var isTransformed: Bool { destinationRectangle != sourceRectangle }
+    var isTransformed: Bool { destinationRectangle != sourceRectangle || rotationRadians != 0 }
+
 
     /// Moves freely beyond the canvas while retaining the original floating pixels.
     @discardableResult
@@ -199,6 +218,135 @@ final class PixelMoveSession: FloatingPixelSession {
     }
 
     var undoMemoryCostInBytes: Int { undoMemoryCost(previousDestination: nil) }
+}
+
+/// Rasterizes a rotated selection around its center in top-left image coordinates.
+struct RotatedMove {
+    let rectangle: PixelRectangle
+    let shape: SelectionShape
+    let pixels: NSBitmapImageRep
+
+    static func render(_ source: NSBitmapImageRep, rectangle: PixelRectangle,
+                       shape: SelectionShape, radians: Double) -> RotatedMove? {
+        let w = Double(rectangle.width), h = Double(rectangle.height)
+        guard w > 0, h > 0 else { return nil }
+        let c = cos(radians), s = sin(radians)
+        func rotate(_ p: CGPoint) -> CGPoint {
+            let x = Double(p.x) * w - w / 2
+            let y = Double(p.y) * h - h / 2
+            let rx = Double(rectangle.x) + w / 2 + c * x - s * y
+            let ry = Double(rectangle.y) + h / 2 + s * x + c * y
+            return CGPoint(x: rx, y: ry)
+        }
+        let corners = [CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)].map(rotate)
+        func snap(_ x: Double) -> Double { abs(x - x.rounded()) < 0.00000001 ? x.rounded() : x }
+        let left = Int(floor(snap(Double(corners.map(\.x).min()!))))
+        let top = Int(floor(snap(Double(corners.map(\.y).min()!))))
+        let right = Int(ceil(snap(Double(corners.map(\.x).max()!))))
+        let bottom = Int(ceil(snap(Double(corners.map(\.y).max()!))))
+        let bounds = PixelRectangle(x: left, y: top, width: right - left, height: bottom - top)
+        let polygon: [CGPoint]
+        switch shape {
+        case .rectangle:
+            polygon = [CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]
+        case .ellipse:
+            polygon = ellipsePoints(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        case let .clippedEllipse(rect):
+            polygon = clipPolygon(ellipsePoints(in: rect))
+        case let .lasso(points):
+            polygon = clipPolygon(points)
+        }
+        let transformed: [CGPoint] = polygon.map(rotate).map { point in
+            let x = (Double(point.x) - Double(left)) / Double(bounds.width)
+            let y = (Double(point.y) - Double(top)) / Double(bounds.height)
+            return CGPoint(x: x, y: y)
+        }
+        guard let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bounds.width,
+            pixelsHigh: bounds.height, bitsPerSample: source.bitsPerSample,
+            samplesPerPixel: source.samplesPerPixel, hasAlpha: true, isPlanar: false,
+            colorSpaceName: source.colorSpaceName, bytesPerRow: 0, bitsPerPixel: 0),
+            let output = pixels.bitmapData else { return nil }
+        output.initialize(repeating: 0, count: pixels.bytesPerRow * pixels.pixelsHigh)
+        let rotatedShape = SelectionShape.lasso(transformed)
+        // Core Graphics interpolates premultiplied colors for free-angle rotations.
+        // Exact quarter turns use the sample permutation below without resampling.
+        let quarterTurns = radians / (.pi / 2)
+        if abs(quarterTurns - quarterTurns.rounded()) > 0.00000001,
+           let image = source.cgImage,
+           let context = NSGraphicsContext(bitmapImageRep: pixels)?.cgContext {
+            context.interpolationQuality = .high
+            context.translateBy(x: Double(rectangle.x) + w / 2 - Double(left),
+                                y: Double(bottom) - Double(rectangle.y) - h / 2)
+            context.rotate(by: -radians)
+            context.draw(image, in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
+            return RotatedMove(rectangle: bounds, shape: rotatedShape, pixels: pixels)
+        }
+        let packed = !source.isPlanar && source.bitsPerPixel.isMultiple(of: 8)
+            && source.bitsPerPixel == pixels.bitsPerPixel && source.bitmapFormat == pixels.bitmapFormat
+        let input = source.bitmapData
+        var samples = [Int](repeating: 0, count: source.samplesPerPixel)
+        for y in 0..<bounds.height {
+            for span in rotatedShape.pixelSpans(row: y, width: bounds.width, height: bounds.height) {
+                for x in span {
+                    let dx = Double(left + x) + 0.5 - Double(rectangle.x) - w / 2
+                    let dy = Double(top + y) + 0.5 - Double(rectangle.y) - h / 2
+                    let sx = Int(floor(snap(c * dx + s * dy + w / 2)))
+                    let sy = Int(floor(snap(-s * dx + c * dy + h / 2)))
+                    guard sx >= 0, sy >= 0, sx < source.pixelsWide, sy < source.pixelsHigh else { continue }
+                    if packed, let input {
+                        let bytes = source.bitsPerPixel / 8
+                        (output + y * pixels.bytesPerRow + x * bytes).update(
+                            from: input + sy * source.bytesPerRow + sx * bytes, count: bytes)
+                    } else {
+                        samples.withUnsafeMutableBufferPointer { buffer in
+                            if let base = buffer.baseAddress {
+                                source.getPixel(base, atX: sx, y: sy)
+                                pixels.setPixel(base, atX: x, y: y)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return RotatedMove(rectangle: bounds, shape: rotatedShape, pixels: pixels)
+    }
+
+    private static func ellipsePoints(in rect: CGRect) -> [CGPoint] {
+        (0..<256).map { index in
+            let angle = Double(index) * 2 * .pi / 256
+            return CGPoint(x: rect.midX + cos(angle) * rect.width / 2,
+                           y: rect.midY + sin(angle) * rect.height / 2)
+        }
+    }
+
+    /// Clips paths whose original selection extended beyond its stored bounds.
+    private static func clipPolygon(_ points: [CGPoint]) -> [CGPoint] {
+        var result = points
+        for edge in 0..<4 {
+            guard var previous = result.last else { return [] }
+            let input = result
+            result = []
+            func distance(_ p: CGPoint) -> CGFloat {
+                switch edge {
+                case 0: return p.x
+                case 1: return 1 - p.x
+                case 2: return p.y
+                default: return 1 - p.y
+                }
+            }
+            for current in input {
+                let a = distance(previous), b = distance(current)
+                if (a >= 0) != (b >= 0) {
+                    let t = a / (a - b)
+                    result.append(CGPoint(x: previous.x + t * (current.x - previous.x),
+                                          y: previous.y + t * (current.y - previous.y)))
+                }
+                if b >= 0 { result.append(current) }
+                previous = current
+            }
+        }
+        return result
+    }
 }
 
 /// A floating clipboard image initially centered within the canvas.

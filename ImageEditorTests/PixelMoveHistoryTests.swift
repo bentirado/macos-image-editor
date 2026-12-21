@@ -5,6 +5,128 @@ import XCTest
 /// Tests undo and redo behavior for committed and floating pixel moves.
 final class PixelMoveHistoryTests: XCTestCase {
 
+    /// Rotating a floating paste previews and commits the same pixels and supports history.
+    func testRotatedPastePreviewCommitAndHistory() throws {
+        let image = try makeEditableImage(width: 8, height: 6)
+        let source = try makeEditableImage(width: 4, height: 2)
+        for y in 0..<6 {
+            for x in 0..<8 { image.bitmap.setColor(.blue, atX: x, y: y) }
+        }
+        for y in 0..<2 {
+            for x in 0..<4 { source.bitmap.setColor(color(red: CGFloat(x + 1) / 5, green: CGFloat(y + 1) / 3, blue: 0), atX: x, y: y) }
+        }
+        let original = try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        let paste = try XCTUnwrap(image.beginPixelPaste(source.bitmap))
+        paste.setRotation(radians: .pi / 2)
+        image.setFloatingPixelPaste(paste)
+        let preview = try XCTUnwrap(image.compositedBitmap(forPixelPastePreview: paste))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+        for y in 0..<6 {
+            for x in 0..<8 {
+                XCTAssertEqual(try pixelSamples(preview, x: x, y: y), try pixelSamples(image.bitmap, x: x, y: y))
+            }
+        }
+        for y in 0..<2 {
+            for x in 0..<4 {
+                XCTAssertEqual(try pixelSamples(image.bitmap, x: 4 - y, y: 1 + x), try pixelSamples(source.bitmap, x: x, y: y))
+            }
+        }
+        let committed = try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, committed)
+    }
+
+    /// Rotated paste clips at the canvas edge and leaves bounding-box corners untouched.
+    func testRotatedPasteClipsAndTracksSavedTransform() throws {
+        let image = try makeEditableImage(width: 8, height: 8)
+        let source = try makeEditableImage(width: 4, height: 4)
+        for y in 0..<8 {
+            for x in 0..<8 { image.bitmap.setColor(.blue, atX: x, y: y) }
+        }
+        for y in 0..<4 {
+            for x in 0..<4 { source.bitmap.setColor(.red, atX: x, y: y) }
+        }
+        let corner = try pixelSamples(image.bitmap, x: 7, y: 7)
+        let paste = try XCTUnwrap(image.beginPixelPaste(source.bitmap))
+        let saved = paste.markDestinationSaved()
+        paste.setRotation(radians: .pi / 4)
+        XCTAssertNotEqual(paste.stateToken, saved)
+        paste.setOffset(byX: -2, byY: -2)
+        image.setFloatingPixelPaste(paste)
+        XCTAssertNotNil(image.compositedBitmap(forPixelPastePreview: paste))
+        XCTAssertTrue(image.commitFloatingPixelPaste())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 7, y: 7), corner)
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 0, y: 0), corner)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 7, y: 7), corner)
+    }
+
+    /// Positive rotation is clockwise in top-left image coordinates, around the selection center.
+    func testQuarterTurnRotatesNonSquarePixelsAndRestoresOverlappingHistory() throws {
+        let image = try makeEditableImage(width: 8, height: 6)
+        for y in 0..<6 {
+            for x in 0..<8 {
+                image.bitmap.setColor(color(red: CGFloat(x + 1) / 9, green: CGFloat(y + 1) / 7, blue: 0), atX: x, y: y)
+            }
+        }
+        let original = try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        let selection = Selection(x: 2, y: 2, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 2)))
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        move.setRotation(radians: .pi / 2)
+        XCTAssertEqual(move.rotationRadians, .pi / 2, accuracy: 0.00001)
+        image.setFloatingPixelMove(move)
+        let preview = try XCTUnwrap(image.compositedBitmap(forPixelMovePreview: move))
+        for y in 0..<2 {
+            for x in 0..<4 {
+                XCTAssertEqual(try pixelSamples(preview, x: 4 - y, y: 1 + x), original[(2 + y) * 8 + 2 + x])
+            }
+        }
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        let rotated = try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try (0..<6).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, rotated)
+    }
+
+    /// Arbitrary rotation preserves unselected pixels, including corners of the rotated bounds.
+    func testFreeRotationPreservesOutsideShapeAndClipsAtCanvasEdge() throws {
+        let image = try makeEditableImage(width: 8, height: 8)
+        for y in 0..<8 {
+            for x in 0..<8 { image.bitmap.setColor(color(red: 0, green: 0.5, blue: 1), atX: x, y: y) }
+        }
+        let original = try (0..<8).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 4, height: 4)), shape: .ellipse)
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        move.setRotation(radians: .pi / 4)
+        move.setOffset(byX: -2, byY: 0)
+        image.setFloatingPixelMove(move)
+        XCTAssertNotNil(image.compositedBitmap(forPixelMovePreview: move))
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 7, y: 7), original[7 * 8 + 7])
+        XCTAssertEqual(try pixelSamples(image.bitmap, x: 1, y: 1), original[1 * 8 + 1])
+        let rotated = try (0..<8).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }
+        XCTAssertTrue(image.undoPixelMove())
+        XCTAssertEqual(try (0..<8).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, original)
+        XCTAssertTrue(image.redoPixelMove())
+        XCTAssertEqual(try (0..<8).flatMap { y in try (0..<8).map { x in try pixelSamples(image.bitmap, x: x, y: y) } }, rotated)
+    }
+
+    /// Full turns return to the original transform without creating history.
+    func testFullTurnDoesNotCommitAnEdit() throws {
+        let image = try makeEditableImage(width: 4, height: 4)
+        let selection = Selection(x: 1, y: 1, geometry: try XCTUnwrap(SelectionGeometry(width: 2, height: 2)))
+        let move = try XCTUnwrap(image.beginPixelMove(in: selection))
+        move.setRotation(radians: 2 * .pi)
+        XCTAssertFalse(move.isTransformed)
+        image.setFloatingPixelMove(move)
+        XCTAssertTrue(image.commitFloatingPixelMove())
+        XCTAssertFalse(image.undoPixelMove())
+    }
+
     /// A clipped shaped move clears the outline on commit and redo, and restores it on Undo.
     func testPartiallyOffCanvasShapesClearOutlineAfterCommitAndRedo() throws {
         let shapes: [SelectionShape] = [

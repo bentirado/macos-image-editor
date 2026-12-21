@@ -75,6 +75,7 @@ final class ImageCanvasView: NSView {
         case create(startPoint: CGPoint)
         case move(startPoint: CGPoint, selectionOrigin: CGPoint)
         case resize(corner: SelectionCorner, startPoint: CGPoint, originalSelection: Selection)
+        case rotate(startAngle: Double, initialRotation: Double, center: CGPoint, session: FloatingPixelSession)
         case transformPixels(
             startPoint: CGPoint,
             original: PixelRectangle,
@@ -163,6 +164,7 @@ final class ImageCanvasView: NSView {
     }
 
     private var draggedPixels: FloatingPixelSession? {
+        if case let .rotate(_, _, _, session)? = dragOperation { return session }
         guard case let .transformPixels(_, _, _, _, session) = dragOperation else { return nil }
         return session
     }
@@ -402,19 +404,70 @@ final class ImageCanvasView: NSView {
             height: topLeft.y - bottomRight.y
         )
 
+        let angle = (pixelMovePreview as FloatingPixelSession? ?? pixelPastePreview)?.rotationRadians ?? 0
+        let center = CGPoint(x: rect.midX, y: rect.midY)
         let path = selectionPath(shape: selection.shape, in: rect)
+        if angle != 0 { path.transform(using: canvasRotation(angle: -angle, center: center)) }
 
         NSColor.controlAccentColor.setStroke()
         path.lineWidth = 2
         path.stroke()
 
         for corner in SelectionCorner.allCases {
-            let handleRect = resizeHandleRect(for: selection, at: corner, using: geometry)
+            var handleRect = resizeHandleRect(for: selection, at: corner, using: geometry)
+            if angle != 0 {
+                let point = rotatedCanvasPoint(CGPoint(x: handleRect.midX, y: handleRect.midY), angle: -angle, center: center)
+                handleRect.origin = CGPoint(x: point.x - handleRect.width / 2, y: point.y - handleRect.height / 2)
+            }
             NSColor.controlBackgroundColor.setFill()
             NSBezierPath(rect: handleRect).fill()
             NSColor.controlAccentColor.setStroke()
             NSBezierPath(rect: handleRect).stroke()
         }
+        if tool == .movePixels {
+            let handle = rotationHandle(in: rect, angle: angle)
+            let local = rotatedCanvasPoint(handle, angle: angle, center: center)
+            let stemLocal = CGPoint(x: min(max(local.x, rect.minX), rect.maxX),
+                                    y: min(max(local.y, rect.minY), rect.maxY))
+            let stem = rotatedCanvasPoint(stemLocal, angle: -angle, center: center)
+            let line = NSBezierPath()
+            line.move(to: stem)
+            line.line(to: handle)
+            line.stroke()
+            let circle = NSBezierPath(ovalIn: CGRect(x: handle.x - 5, y: handle.y - 5, width: 10, height: 10))
+            NSColor.controlBackgroundColor.setFill()
+            circle.fill()
+            NSColor.controlAccentColor.setStroke()
+            circle.stroke()
+        }
+    }
+
+    private func rotatedCanvasPoint(_ point: CGPoint, angle: Double, center: CGPoint) -> CGPoint {
+        let dx = point.x - center.x, dy = point.y - center.y
+        return CGPoint(x: center.x + cos(angle) * dx - sin(angle) * dy,
+                       y: center.y + sin(angle) * dx + cos(angle) * dy)
+    }
+
+    private func canvasRotation(angle: Double, center: CGPoint) -> AffineTransform {
+        var transform = AffineTransform()
+        transform.translate(x: center.x, y: center.y)
+        transform.rotate(byRadians: angle)
+        transform.translate(x: -center.x, y: -center.y)
+        return transform
+    }
+
+    private func rotationHandle(in rect: CGRect, angle: Double) -> CGPoint {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let candidates = [
+            CGPoint(x: rect.midX, y: rect.maxY + 24),
+            CGPoint(x: rect.maxX + 24, y: rect.midY),
+            CGPoint(x: rect.midX, y: rect.minY - 24),
+            CGPoint(x: rect.minX - 24, y: rect.midY),
+            CGPoint(x: rect.midX, y: rect.maxY - min(16, rect.height / 2))
+        ]
+        let visible = bounds.insetBy(dx: 8, dy: 8)
+        return candidates.map { rotatedCanvasPoint($0, angle: -angle, center: center) }
+            .first(where: { visible.contains($0) }) ?? center
     }
     
     override func mouseDown(with event: NSEvent) {
@@ -437,19 +490,38 @@ final class ImageCanvasView: NSView {
 
         if tool == .movePixels {
             guard let selection = selectionManager.selection else { return }
+            let angle = (floatingPixelMove as FloatingPixelSession? ?? editableImage?.floatingPixelPaste)?.rotationRadians ?? 0
+            let a = geometry.canvasPoint(fromImagePoint: CGPoint(x: selection.x, y: selection.y))
+            let b = geometry.canvasPoint(fromImagePoint: CGPoint(x: selection.x + selection.geometry.width,
+                                                                  y: selection.y + selection.geometry.height))
+            let rect = CGRect(x: a.x, y: b.y, width: b.x - a.x, height: a.y - b.y)
+            if hypot(canvasPoint.x - rotationHandle(in: rect, angle: angle).x,
+                     canvasPoint.y - rotationHandle(in: rect, angle: angle).y) <= 10 {
+                guard let session = (floatingPixelMove as FloatingPixelSession? ?? editableImage?.floatingPixelPaste)
+                        ?? editableImage?.beginPixelMove(in: selection),
+                      let point = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint) else { return }
+                let center = CGPoint(x: Double(session.destinationRectangle.x) + Double(session.destinationRectangle.width) / 2,
+                                     y: Double(session.destinationRectangle.y) + Double(session.destinationRectangle.height) / 2)
+                dragOperation = .rotate(startAngle: atan2(point.y - center.y, point.x - center.x),
+                                        initialRotation: session.rotationRadians, center: center, session: session)
+                return
+            }
+            let unrotatedPoint = rotatedCanvasPoint(canvasPoint, angle: angle, center: CGPoint(x: rect.midX, y: rect.midY))
             // Hit-test in canvas points first, including handle halves in the letterbox.
-            let corner = resizeCorner(at: canvasPoint, for: selection, using: geometry)
+            let corner = resizeCorner(at: unrotatedPoint, for: selection, using: geometry)
             let start: CGPoint?
-            if floatingPixelMove != nil {
+            if floatingPixelMove != nil || (editableImage?.floatingPixelPaste?.rotationRadians ?? 0) != 0 {
                 start = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
             } else if corner == nil {
-                start = geometry.imagePoint(fromCanvasPoint: canvasPoint)
+                start = geometry.imagePoint(fromCanvasPoint: unrotatedPoint)
             } else if let paste = editableImage?.floatingPixelPaste, paste.visibleRectangle != paste.destinationRectangle {
                 start = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint)
             } else {
                 start = geometry.clampedImagePoint(fromCanvasPoint: canvasPoint)
             }
-            guard let imagePoint = start, corner != nil || selection.contains(imagePoint: imagePoint) else { return }
+            guard let imagePoint = start,
+                  let hitPoint = geometry.unboundedImagePoint(fromCanvasPoint: unrotatedPoint),
+                  corner != nil || selection.contains(imagePoint: hitPoint) else { return }
 
             let session: FloatingPixelSession?
             if let paste = editableImage?.floatingPixelPaste {
@@ -606,11 +678,12 @@ final class ImageCanvasView: NSView {
         if case .create? = dragOperation {
             return geometry.unboundedImagePoint(fromCanvasPoint: point)
         }
+        if case .rotate? = dragOperation { return geometry.unboundedImagePoint(fromCanvasPoint: point) }
         if case let .transformPixels(_, _, _, _, session) = dragOperation, session is PixelMoveSession {
             return geometry.unboundedImagePoint(fromCanvasPoint: point)
         }
         if case let .transformPixels(_, original, _, _, session) = dragOperation, session is PixelPasteSession,
-           original.x < 0 || original.y < 0 || Double(original.maxX) > geometry.imageWidth || Double(original.maxY) > geometry.imageHeight {
+           session.rotationRadians != 0 || original.x < 0 || original.y < 0 || Double(original.maxX) > geometry.imageWidth || Double(original.maxY) > geometry.imageHeight {
             return geometry.unboundedImagePoint(fromCanvasPoint: point)
         }
         return geometry.clampedImagePoint(fromCanvasPoint: point)
@@ -626,6 +699,9 @@ final class ImageCanvasView: NSView {
         }
 
         switch dragOperation {
+        case let .rotate(startAngle, initialRotation, center, session):
+            let current = atan2(currentPoint.y - center.y, currentPoint.x - center.x)
+            session.setRotation(radians: initialRotation + current - startAngle)
         case let .create(startPoint):
             if tool == .lassoSelection {
                 if lassoPoints.isEmpty { lassoPoints.append(startPoint) }
@@ -688,7 +764,29 @@ final class ImageCanvasView: NSView {
                 y: Int((currentPoint.y - startPoint.y).rounded())
             )
             if let corner {
-                session.resize(from: original, corner: corner, delta: delta, maintainAspectRatio: maintainAspectRatio)
+                if session.rotationRadians != 0 {
+                    let angle = session.rotationRadians
+                    let local = PixelOffset(x: Int((cos(angle) * Double(delta.x) + sin(angle) * Double(delta.y)).rounded()),
+                                            y: Int((-sin(angle) * Double(delta.x) + cos(angle) * Double(delta.y)).rounded()))
+                    session.resize(from: original, corner: corner, delta: local, maintainAspectRatio: maintainAspectRatio)
+                    let resized = session.destinationRectangle
+                    let left = corner == .topLeft || corner == .bottomLeft
+                    let top = corner == .topLeft || corner == .topRight
+                    // Keep the opposite rotated corner fixed in image space.
+                    func anchor(_ rect: PixelRectangle) -> CGPoint {
+                        let cx = Double(rect.x) + Double(rect.width) / 2
+                        let cy = Double(rect.y) + Double(rect.height) / 2
+                        let dx = (left ? 1.0 : -1.0) * Double(rect.width) / 2
+                        let dy = (top ? 1.0 : -1.0) * Double(rect.height) / 2
+                        return CGPoint(x: cx + cos(angle) * dx - sin(angle) * dy,
+                                       y: cy + sin(angle) * dx + cos(angle) * dy)
+                    }
+                    let before = anchor(original), after = anchor(resized)
+                    session.setOffset(byX: resized.x - session.initialRectangle.x + Int((before.x - after.x).rounded()),
+                                      byY: resized.y - session.initialRectangle.y + Int((before.y - after.y).rounded()))
+                } else {
+                    session.resize(from: original, corner: corner, delta: delta, maintainAspectRatio: maintainAspectRatio)
+                }
             } else {
                 session.setOffset(
                     byX: original.x - session.initialRectangle.x + delta.x,
@@ -768,16 +866,21 @@ final class ImageCanvasView: NSView {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
 
-        func exclude(_ rectangle: PixelRectangle) {
+        func exclude(_ rectangle: PixelRectangle, angle: Double = 0) {
             let path = NSBezierPath(rect: imageRect)
             let rect = canvasRect(for: rectangle, using: geometry)
-            path.append(selectionPath(shape: move.shape, in: rect))
+            let cutout = selectionPath(shape: move.shape, in: rect)
+            if angle != 0 {
+                cutout.transform(using: canvasRotation(angle: -angle, center: CGPoint(x: rect.midX, y: rect.midY)))
+            }
+            path.append(cutout)
             path.windingRule = .evenOdd
             path.addClip()
         }
 
         exclude(move.sourceRectangle)
-        exclude(move.destinationRectangle)
+        // Rotated pixels are blended over the destination, including their interpolated edges.
+        if move.rotationRadians == 0 { exclude(move.destinationRectangle) }
         editableImage?.activeLayerImage.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1)
     }
 
@@ -788,6 +891,13 @@ final class ImageCanvasView: NSView {
         NSBezierPath(rect: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height)).addClip()
         if session.isResized, session.resizedPreview == nil { NSGraphicsContext.current?.imageInterpolation = .high }
         let pixels = session.resizedPreview ?? session.image
+        if session.rotationRadians != 0 {
+            let rect = canvasRect(for: session.destinationRectangle, using: geometry)
+            let context = NSGraphicsContext.current?.cgContext
+            context?.translateBy(x: rect.midX, y: rect.midY)
+            context?.rotate(by: -session.rotationRadians)
+            context?.translateBy(x: -rect.midX, y: -rect.midY)
+        }
         pixels.draw(
             in: canvasRect(for: session.destinationRectangle, using: geometry),
             from: .zero,

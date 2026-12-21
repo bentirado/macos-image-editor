@@ -6,6 +6,8 @@ final class PixelMoveUndoRecord {
     let sourceRectangle: PixelRectangle
     let destinationRectangle: PixelRectangle
     let sourcePixels: NSBitmapImageRep
+    let renderedMove: RotatedMove?
+    var affectedRectangle: PixelRectangle { renderedMove?.rectangle ?? destinationRectangle }
     let previousDestinationPixels: NSBitmapImageRep?
     let memoryCostInBytes: Int
     let beforeStateToken: UUID
@@ -14,6 +16,7 @@ final class PixelMoveUndoRecord {
     init(
         session: PixelMoveSession,
         previousDestinationPixels: NSBitmapImageRep?,
+        renderedMove: RotatedMove? = nil,
         beforeStateToken: UUID,
         afterStateToken: UUID
     ) {
@@ -21,8 +24,12 @@ final class PixelMoveUndoRecord {
         sourceRectangle = session.sourceRectangle
         destinationRectangle = session.destinationRectangle
         sourcePixels = session.pixelRegion
+        self.renderedMove = renderedMove
         self.previousDestinationPixels = previousDestinationPixels
-        memoryCostInBytes = session.undoMemoryCost(previousDestination: previousDestinationPixels)
+        let baseCost = session.undoMemoryCost(previousDestination: previousDestinationPixels)
+        let extra = renderedMove.map { $0.pixels.bytesPerPlane * $0.pixels.numberOfPlanes } ?? 0
+        let (cost, overflow) = baseCost.addingReportingOverflow(extra)
+        memoryCostInBytes = overflow ? Int.max : cost
         self.beforeStateToken = beforeStateToken
         self.afterStateToken = afterStateToken
     }
@@ -106,6 +113,7 @@ final class PixelCutUndoRecord {
 /// Stores the paste pixels and prior destination for undo and redo.
 final class PixelPasteUndoRecord {
     let rectangle: PixelRectangle
+    let shape: SelectionShape
     let pastedPixels: NSBitmapImageRep
     private let previousDestinationPixels: NSBitmapImageRep?
     private let compressedPreviousPixels: Data?
@@ -115,6 +123,7 @@ final class PixelPasteUndoRecord {
 
     init(
         rectangle: PixelRectangle,
+        shape: SelectionShape = .rectangle,
         pastedPixels: NSBitmapImageRep,
         previousDestinationPixels: NSBitmapImageRep,
         beforeStateToken: UUID,
@@ -122,6 +131,7 @@ final class PixelPasteUndoRecord {
         memoryLimitInBytes: Int
     ) {
         self.rectangle = rectangle
+        self.shape = shape
         self.pastedPixels = pastedPixels
         let (pasteCost, pasteOverflow) = pastedPixels.bytesPerPlane.multipliedReportingOverflow(by: pastedPixels.numberOfPlanes)
         let (previousCost, previousOverflow) = previousDestinationPixels.bytesPerPlane.multipliedReportingOverflow(by: previousDestinationPixels.numberOfPlanes)
@@ -261,6 +271,7 @@ final class PixelMoveUndoHistory {
     func record(
         _ session: PixelMoveSession,
         previousDestinationPixels: NSBitmapImageRep? = nil,
+        renderedMove: RotatedMove? = nil,
         beforeStateToken: UUID? = nil,
         afterStateToken: UUID? = nil
     ) {
@@ -270,6 +281,7 @@ final class PixelMoveUndoHistory {
         let entry = PixelMoveUndoRecord(
             session: session,
             previousDestinationPixels: previousDestinationPixels,
+            renderedMove: renderedMove,
             beforeStateToken: beforeStateToken ?? UUID(),
             afterStateToken: afterStateToken ?? UUID()
         )
@@ -328,6 +340,7 @@ final class PixelMoveUndoHistory {
     /// Records a committed paste and its prior destination pixels.
     func recordPaste(
         rectangle: PixelRectangle,
+        shape: SelectionShape = .rectangle,
         pastedPixels: NSBitmapImageRep,
         previousDestinationPixels: NSBitmapImageRep,
         beforeStateToken: UUID,
@@ -336,6 +349,7 @@ final class PixelMoveUndoHistory {
     ) {
         record(.paste(PixelPasteUndoRecord(
             rectangle: rectangle,
+            shape: shape,
             pastedPixels: pastedPixels,
             previousDestinationPixels: previousDestinationPixels,
             beforeStateToken: beforeStateToken,
