@@ -17,6 +17,7 @@ import SwiftUI
             NewCanvasCommands()
             PixelMoveCommands()
             CanvasToolCommands()
+            ColorsViewCommands()
             ImageCommands()
             ClipboardCommands()
             SaveCommands()
@@ -202,6 +203,12 @@ private struct CanvasToolCommands: Commands {
             }
             .disabled(canvasTool == nil)
 
+            Button("Paintbrush") {
+                canvasTool?.wrappedValue = .paintbrush
+            }
+            .keyboardShortcut("b", modifiers: [])
+            .disabled(canvasTool == nil)
+
             Button("Magic Wand") {
                 canvasTool?.wrappedValue = .magicWand
             }
@@ -247,6 +254,32 @@ private struct SaveCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(saveAsAction == nil || editableImage == nil)
+        }
+    }
+}
+
+
+private struct ColorsVisibilityKey: FocusedValueKey {
+    typealias Value = Binding<Bool>
+}
+
+extension FocusedValues {
+    var colorsVisibility: Binding<Bool>? {
+        get { self[ColorsVisibilityKey.self] }
+        set { self[ColorsVisibilityKey.self] = newValue }
+    }
+}
+
+/// Adds the floating Colors panel to the standard View menu.
+private struct ColorsViewCommands: Commands {
+    @FocusedValue(\.colorsVisibility) private var visibility
+
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            Button("Colors") {
+                if let visibility { visibility.wrappedValue.toggle() }
+            }
+            .disabled(visibility == nil)
         }
     }
 }

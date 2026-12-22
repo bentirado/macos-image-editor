@@ -368,6 +368,17 @@ final class EditableImage {
         nsImage(aboveActiveLayerPreviewWithID: session.id)
     }
 
+    /// Returns the cached composite through the active layer for brush previews.
+    func imageThroughBrushLayer(id: UUID) -> NSImage? {
+        previewBackground(for: id, throughLayerIndex: activeLayerIndex)
+    }
+
+    /// Returns the layers above a brush stroke for correct preview ordering.
+    func imageAboveBrushPreview(id: UUID) -> NSImage? {
+        guard activeLayerIsVisible else { return nil }
+        return nsImage(aboveActiveLayerPreviewWithID: id)
+    }
+
     private func nsImage(aboveActiveLayerPreviewWithID sessionID: UUID) -> NSImage? {
         if let cachedMoveForeground, cachedMoveForeground.sessionID == sessionID {
             return cachedMoveForeground.image
@@ -3162,4 +3173,63 @@ final class EditableImage {
         layer.state.imageWrapper = image
     }
 
+}
+
+extension EditableImage {
+    /// Applies one brush stroke to the active layer and records its bounded pixel history.
+    @discardableResult
+    func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?) -> Bool {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil, !points.isEmpty,
+              settings.size.isFinite, settings.size > 0,
+              points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
+        let radius = min(settings.size / 2, Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)) * 2)
+        guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
+              let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() else { return false }
+        let left = Int(max(0, min(Double(bitmap.pixelsWide), floor(minX - radius))))
+        let top = Int(max(0, min(Double(bitmap.pixelsHigh), floor(minY - radius))))
+        let right = Int(max(0, min(Double(bitmap.pixelsWide), ceil(maxX + radius))))
+        let bottom = Int(max(0, min(Double(bitmap.pixelsHigh), ceil(maxY + radius))))
+        guard right > left, bottom > top, ensureAlphaChannel() else { return false }
+        let rect = PixelRectangle(x: left, y: top, width: right - left, height: bottom - top)
+        guard let previous = makePixelRegion(from: bitmap, rectangle: rect),
+              let output = makePixelRegion(from: bitmap, rectangle: rect) else { return false }
+        var bytes = [UInt8](repeating: 0, count: rect.width * rect.height * 4)
+        let localPoints = points.map { CGPoint(x: $0.x - Double(left), y: $0.y - Double(top)) }
+        var localSelection = selection
+        if let s = selection {
+            localSelection = Selection(x: s.x - Double(left), y: s.y - Double(top), geometry: s.geometry, shape: s.shape)
+        }
+        RasterBrush.stroke(points: localPoints, settings: settings, color: color, width: rect.width,
+                           height: rect.height, rgba: &bytes, selection: localSelection)
+        var changed = false
+        // Keep the original sample format and leave uncovered pixels byte-for-byte intact.
+        for y in 0..<rect.height {
+            for x in 0..<rect.width {
+                let i = (y * rect.width + x) * 4
+                let alpha = Double(bytes[i + 3]) / 255
+                guard alpha > 0 else { continue }
+                guard let old = previous.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                let oldAlpha = Double(old.alphaComponent)
+                let resultAlpha = alpha + oldAlpha * (1 - alpha)
+                guard resultAlpha > 0 else { continue }
+                let remaining = oldAlpha * (1 - alpha)
+                let result = NSColor(deviceRed: (Double(bytes[i]) / 255 * alpha + Double(old.redComponent) * remaining) / resultAlpha,
+                                     green: (Double(bytes[i+1]) / 255 * alpha + Double(old.greenComponent) * remaining) / resultAlpha,
+                                     blue: (Double(bytes[i+2]) / 255 * alpha + Double(old.blueComponent) * remaining) / resultAlpha,
+                                     alpha: resultAlpha)
+                output.setColor(result, atX: x, y: y)
+                changed = true
+            }
+        }
+        guard changed else { return false }
+        guard copyPixelRegion(from: output, toX: left, y: top) else { return false }
+        let before = committedStateToken, after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after)
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
 }

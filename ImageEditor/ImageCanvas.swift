@@ -6,6 +6,7 @@ enum CanvasTool: Hashable {
     case selection
     case ellipseSelection
     case lassoSelection
+    case paintbrush
     case magicWand
     case movePixels
 }
@@ -15,6 +16,9 @@ struct ImageCanvas: NSViewRepresentable {
     let document: ImageDocument?
     let editableImage: EditableImage?
     let tool: CanvasTool
+    let brushSettings: BrushSettings
+    let primaryColor: PaintColor
+    let secondaryColor: PaintColor
     let viewport: CanvasViewport
     let selectAllRequest: Int
     let onSelectionChange: (Selection?) -> Void
@@ -48,6 +52,9 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.viewport = viewport
         nsView.onSelectionChange = onSelectionChange
         nsView.applySelectionRestoreIfNeeded()
+        nsView.brushSettings = brushSettings
+        nsView.primaryColor = primaryColor
+        nsView.secondaryColor = secondaryColor
         nsView.tool = tool
         if context.coordinator.lastSelectAllRequest != selectAllRequest {
             context.coordinator.lastSelectAllRequest = selectAllRequest

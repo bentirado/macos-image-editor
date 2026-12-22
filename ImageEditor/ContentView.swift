@@ -13,6 +13,10 @@ struct ContentView: View {
     @State private var openedDocument: ImageDocument?
     @State private var editableImage: EditableImage?
     @State private var rememberedSaveDestination: URL?
+    @StateObject private var colorsWindow = ColorsWindowController()
+    @State private var primaryColor = PaintColor(red: 0, green: 0, blue: 0)
+    @State private var secondaryColor = PaintColor(red: 1, green: 1, blue: 1)
+    @State private var brushSettings = BrushSettings(size: 12, opacity: 1, hardness: 1)
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
     @State private var selectAllRequest = 0
@@ -98,16 +102,33 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Color(nsColor: .windowBackgroundColor))
+            HStack(spacing: 8) {
+                Text("Tool:")
+                Image(systemName: activeToolSymbol)
+                    .accessibilityHidden(true)
+                Text(activeToolName)
+                    .accessibilityValue(activeToolName)
+                    .accessibilityIdentifier("active-tool-name")
+                BrushToolbar(settings: $brushSettings)
+                    .opacity(canvasTool == .paintbrush ? 1 : 0)
+                    .allowsHitTesting(canvasTool == .paintbrush)
+                    .accessibilityHidden(canvasTool != .paintbrush)
+            }
+            .font(.caption)
+            .padding(.leading, 14)
             Divider()
                 .zIndex(1)
 
             HStack(spacing: 0) {
-                toolPalette
+                leftSidebar
                 Divider()
                 ImageCanvas(
                     document: openedDocument,
                     editableImage: editableImage,
                     tool: canvasTool,
+                    brushSettings: brushSettings,
+                    primaryColor: primaryColor,
+                    secondaryColor: secondaryColor,
                     viewport: canvasViewport,
                     selectAllRequest: selectAllRequest,
                     onSelectionChange: { canvasSelection = $0 }
@@ -208,6 +229,9 @@ struct ContentView: View {
     var body: some View {
         let _ = editableImage?.revision
         workspaceWithDialogs
+        .onAppear { colorsWindow.configure(primary: $primaryColor, secondary: $secondaryColor) }
+        .onDisappear { colorsWindow.close() }
+        .focusedSceneValue(\.colorsVisibility, $colorsWindow.isVisible)
         .focusedSceneValue(\.newCanvasAction, { showsNewCanvasSheet = true })
         .focusedSceneValue(\.resizeCanvasAction, resizeCanvasAction)
         .focusedSceneValue(\.pixelMoveEditableImage, showsNewCanvasSheet || showsResizeCanvasSheet ? nil : editableImage)
@@ -278,6 +302,8 @@ struct ContentView: View {
                 .help("Ellipse Select")
             toolButton("Lasso Select", symbol: "lasso", tool: .lassoSelection)
                 .help("Lasso Select")
+            toolButton("Paintbrush", symbol: "paintbrush", tool: .paintbrush)
+                .help("Paintbrush")
             toolButton("Magic Wand", symbol: "wand.and.stars", tool: .magicWand)
                 .help("Magic Wand")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
@@ -299,8 +325,37 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .padding(8)
         .frame(width: 58)
-        .frame(maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    }
+
+    /// Keeps the tool column compact while colors live in a floating window.
+    private var leftSidebar: some View {
+        toolPalette
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    }
+
+    /// Identifies the current tool in the top toolbar.
+    private var activeToolName: String {
+        switch canvasTool {
+        case .selection: "Select"
+        case .ellipseSelection: "Ellipse Select"
+        case .lassoSelection: "Lasso Select"
+        case .paintbrush: "Paintbrush"
+        case .magicWand: "Magic Wand"
+        case .movePixels: "Move Pixels"
+        }
+    }
+
+    private var activeToolSymbol: String {
+        switch canvasTool {
+        case .selection: "rectangle.dashed"
+        case .ellipseSelection: "circle.dashed"
+        case .lassoSelection: "lasso"
+        case .paintbrush: "paintbrush"
+        case .magicWand: "wand.and.stars"
+        case .movePixels: "arrow.up.and.down.and.arrow.left.and.right"
+        }
     }
 
     /// Uses the same selection binding as menu shortcuts and paste.
@@ -332,6 +387,7 @@ struct ContentView: View {
 
     private var layersPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Divider()
             HStack {
                 Text("Layers")
                     .font(.headline)

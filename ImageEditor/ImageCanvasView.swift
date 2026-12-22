@@ -57,6 +57,15 @@ final class ImageCanvasView: NSView {
             needsDisplay = true
         }
     }
+    var brushSettings = BrushSettings(size: 12, opacity: 1, hardness: 1)
+    var primaryColor = PaintColor(red: 0, green: 0, blue: 0)
+    var secondaryColor = PaintColor(red: 1, green: 1, blue: 1)
+    private var brushPoints: [CGPoint] = []
+    private var brushPreview: BrushStrokePreview?
+    private var brushPreviewID = UUID()
+    private var strokeColor: PaintColor?
+    private var strokeSettings: BrushSettings?
+    private var strokeSelection: Selection?
     var onSelectionChange: ((Selection?) -> Void)?
     var tool: CanvasTool = .selection {
         didSet {
@@ -273,7 +282,9 @@ final class ImageCanvasView: NSView {
             }
             : nil
         let imageToDraw: NSImage?
-        if let pixelMovePreview {
+        if brushPreview != nil, activeLayerIsVisible, let base = editableImage?.imageThroughBrushLayer(id: brushPreviewID) {
+            imageToDraw = base
+        } else if let pixelMovePreview {
             imageToDraw = editableImage?.nsImage(forPixelMovePreview: pixelMovePreview)
                 ?? editableImage?.nsImage
                 ?? image
@@ -340,6 +351,17 @@ final class ImageCanvasView: NSView {
             }
         }
         
+        if activeLayerIsVisible, let geometry = displayGeometry, let preview = brushPreview {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height)).addClip()
+            preview.draw { tile, rect in
+                tile.draw(in: canvasRect(for: rect, using: geometry), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            editableImage?.imageAboveBrushPreview(id: brushPreviewID)?.draw(
+                in: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height),
+                from: .zero, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+        }
         if !lassoPoints.isEmpty, let geometry = displayGeometry {
             NSGraphicsContext.saveGraphicsState()
             let path = NSBezierPath()
@@ -470,6 +492,62 @@ final class ImageCanvasView: NSView {
             .first(where: { visible.contains($0) }) ?? center
     }
     
+    /// Brush input uses unbounded image coordinates so strokes can enter and leave the canvas.
+    private func beginBrush(at point: CGPoint, secondary: Bool) {
+        guard let geometry = displayGeometry, let editableImage else { return }
+        if editableImage.floatingPixelMove != nil, !editableImage.commitFloatingPixelMove() { return }
+        if editableImage.floatingPixelPaste != nil, !editableImage.commitFloatingPixelPaste() { return }
+        guard let p = geometry.unboundedImagePoint(fromCanvasPoint: point) else { return }
+        strokeColor = secondary ? secondaryColor : primaryColor
+        strokeSettings = brushSettings
+        strokeSelection = selectionManager.selection
+        brushPoints = [p]
+        brushPreviewID = UUID()
+        brushPreview = BrushStrokePreview(width: editableImage.bitmap.pixelsWide, height: editableImage.bitmap.pixelsHigh,
+                                          settings: brushSettings, color: secondary ? secondaryColor : primaryColor,
+                                          selection: strokeSelection)
+        brushPreview?.append([p])
+        needsDisplay = true
+    }
+
+    private func appendBrush(at point: CGPoint) {
+        guard let p = displayGeometry?.unboundedImagePoint(fromCanvasPoint: point) else { return }
+        if let last = brushPoints.last, last != p {
+            brushPoints.append(p)
+            brushPreview?.append([last, p])
+        }
+        needsDisplay = true
+    }
+
+    private func finishBrush() {
+        if let color = strokeColor, let settings = strokeSettings {
+            _ = editableImage?.paint(points: brushPoints, settings: settings, color: color, selection: strokeSelection)
+        }
+        brushPoints.removeAll(keepingCapacity: true)
+        brushPreview = nil
+        strokeColor = nil
+        strokeSettings = nil
+        strokeSelection = nil
+        needsDisplay = true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard tool == .paintbrush else { super.rightMouseDown(with: event); return }
+        window?.makeFirstResponder(self)
+        beginBrush(at: convert(event.locationInWindow, from: nil), secondary: true)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard tool == .paintbrush else { super.rightMouseDragged(with: event); return }
+        appendBrush(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard tool == .paintbrush else { super.rightMouseUp(with: event); return }
+        appendBrush(at: convert(event.locationInWindow, from: nil))
+        finishBrush()
+    }
+
     override func mouseDown(with event: NSEvent) {
         dragOperation = nil
         creationPreview = nil
@@ -485,6 +563,11 @@ final class ImageCanvasView: NSView {
             dragOperation = nil
             creationPreview = nil
             lassoPoints.removeAll(keepingCapacity: true)
+            return
+        }
+
+        if tool == .paintbrush {
+            beginBrush(at: canvasPoint, secondary: false)
             return
         }
 
@@ -620,6 +703,7 @@ final class ImageCanvasView: NSView {
         }
 
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if strokeColor != nil { appendBrush(at: canvasPoint); return }
         if case let .pan(startPoint, startingOffset) = dragOperation {
             viewport?.setPanOffset(
                 CGPoint(
@@ -648,6 +732,7 @@ final class ImageCanvasView: NSView {
     
     override func mouseUp(with event: NSEvent) {
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if strokeColor != nil { appendBrush(at: canvasPoint); finishBrush(); return }
         if case let .pan(startPoint, startingOffset) = dragOperation {
             viewport?.setPanOffset(
                 CGPoint(
