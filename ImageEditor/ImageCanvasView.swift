@@ -488,6 +488,23 @@ final class ImageCanvasView: NSView {
             return
         }
 
+        if tool == .magicWand {
+            guard let point = geometry.imagePoint(fromCanvasPoint: canvasPoint), let editableImage else { return }
+            if editableImage.floatingPixelPaste != nil {
+                guard editableImage.commitFloatingPixelPaste() else { return }
+            }
+            if editableImage.floatingPixelMove != nil {
+                guard editableImage.commitFloatingPixelMove() else { return }
+            }
+            selectionManager.restoreSelection(MagicWandSelection.select(
+                bitmap: editableImage.bitmap, x: Int(floor(point.x)), y: Int(floor(point.y))
+            ))
+            lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
+            notifySelectionValueChanged()
+            needsDisplay = true
+            return
+        }
+
         if tool == .movePixels {
             guard let selection = selectionManager.selection else { return }
             let angle = (floatingPixelMove as FloatingPixelSession? ?? editableImage?.floatingPixelPaste)?.rotationRadians ?? 0
@@ -836,6 +853,33 @@ final class ImageCanvasView: NSView {
     /// Maps normalized selection points into the flipped canvas rectangle.
     private func selectionPath(shape: SelectionShape, in rect: NSRect) -> NSBezierPath {
         switch shape {
+        case let .mask(width, rows):
+            let path = NSBezierPath()
+            guard width > 0, !rows.isEmpty else { return path }
+            let dx = rect.width / CGFloat(width), dy = rect.height / CGFloat(rows.count)
+            func line(_ x1: Int, _ y1: Int, _ x2: Int, _ y2: Int) {
+                path.move(to: CGPoint(x: rect.minX + CGFloat(x1) * dx, y: rect.maxY - CGFloat(y1) * dy))
+                path.line(to: CGPoint(x: rect.minX + CGFloat(x2) * dx, y: rect.maxY - CGFloat(y2) * dy))
+            }
+            func exposed(_ spans: [Range<Int>], against neighbors: [Range<Int>], at y: Int) {
+                for span in spans {
+                    var start = span.lowerBound
+                    for neighbor in neighbors where neighbor.upperBound > start && neighbor.lowerBound < span.upperBound {
+                        if start < neighbor.lowerBound { line(start, y, min(neighbor.lowerBound, span.upperBound), y) }
+                        start = max(start, neighbor.upperBound)
+                    }
+                    if start < span.upperBound { line(start, y, span.upperBound, y) }
+                }
+            }
+            for row in rows.indices {
+                for span in rows[row] {
+                    line(span.lowerBound, row, span.lowerBound, row + 1)
+                    line(span.upperBound, row, span.upperBound, row + 1)
+                }
+                exposed(rows[row], against: row > 0 ? rows[row - 1] : [], at: row)
+                exposed(rows[row], against: row + 1 < rows.count ? rows[row + 1] : [], at: row + 1)
+            }
+            return path
         case .rectangle: return NSBezierPath(rect: rect)
         case .ellipse: return NSBezierPath(ovalIn: rect)
         case let .clippedEllipse(bounds):
@@ -869,7 +913,12 @@ final class ImageCanvasView: NSView {
         func exclude(_ rectangle: PixelRectangle, angle: Double = 0) {
             let path = NSBezierPath(rect: imageRect)
             let rect = canvasRect(for: rectangle, using: geometry)
-            let cutout = selectionPath(shape: move.shape, in: rect)
+            let cutout: NSBezierPath
+            if let maskPath = move.shape.maskClipPath(in: rect) {
+                cutout = NSBezierPath(cgPath: maskPath)
+            } else {
+                cutout = selectionPath(shape: move.shape, in: rect)
+            }
             if angle != 0 {
                 cutout.transform(using: canvasRotation(angle: -angle, center: CGPoint(x: rect.midX, y: rect.midY)))
             }

@@ -278,6 +278,8 @@ struct ContentView: View {
                 .help("Ellipse Select")
             toolButton("Lasso Select", symbol: "lasso", tool: .lassoSelection)
                 .help("Lasso Select")
+            toolButton("Magic Wand", symbol: "wand.and.stars", tool: .magicWand)
+                .help("Magic Wand")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
                 .disabled(editableImage?.supportsPixelMovement != true)
                 .help("Move Selected Pixels (M)")

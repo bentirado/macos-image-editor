@@ -9,10 +9,42 @@ enum SelectionShape: Equatable {
     case clippedEllipse(CGRect)
     /// A closed polygon with points normalized to the selection's bounds.
     case lasso([CGPoint])
+    /// Pixel-center membership in local top-left rows, scaled with the boundary.
+    case mask(width: Int, rows: [[Range<Int>]])
+
+    /// Returns a filled canvas-space cutout for a mask, preserving its holes.
+    /// The canvas rectangle uses AppKit's upward Y axis.
+    func maskClipPath(in rect: CGRect) -> CGPath? {
+        guard case let .mask(width, rows) = self, width > 0, !rows.isEmpty,
+              rect.width > 0, rect.height > 0 else { return nil }
+        let path = CGMutablePath()
+        let dx = rect.width / CGFloat(width)
+        let dy = rect.height / CGFloat(rows.count)
+        for (row, spans) in rows.enumerated() {
+            for span in spans {
+                let left = max(0, span.lowerBound)
+                let right = min(width, span.upperBound)
+                guard left < right else { continue }
+                path.addRect(CGRect(x: rect.minX + CGFloat(left) * dx,
+                                    y: rect.maxY - CGFloat(row + 1) * dy,
+                                    width: CGFloat(right - left) * dx, height: dy))
+            }
+        }
+        return path
+    }
 
     /// Returns the selected pixel-center spans on a local row.
     func pixelSpans(row: Int, width: Int, height: Int) -> [Range<Int>] {
         guard width > 0, height > 0, row >= 0, row < height else { return [] }
+        if case let .mask(originalWidth, rows) = self {
+            guard originalWidth > 0, !rows.isEmpty else { return [] }
+            let sourceRow = min(rows.count - 1, Int((Double(row) + 0.5) * Double(rows.count) / Double(height)))
+            return rows[sourceRow].compactMap { span in
+                let left = max(0, min(width, Int(ceil(Double(span.lowerBound) * Double(width) / Double(originalWidth) - 0.5))))
+                let right = max(left, min(width, Int(ceil(Double(span.upperBound) * Double(width) / Double(originalWidth) - 0.5))))
+                return left < right ? left..<right : nil
+            }
+        }
         if case let .clippedEllipse(rect) = self {
             let y = (Double(row) + 0.5) / Double(height)
             guard rect.width > 0, rect.height > 0 else { return [] }
@@ -100,6 +132,19 @@ struct Selection {
             let origin = remap(rect.origin)
             clippedShape = .clippedEllipse(CGRect(x: origin.x, y: origin.y, width: rect.width * geometry.width / bounds.width, height: rect.height * geometry.height / bounds.height))
         case let .lasso(points): clippedShape = .lasso(points.map(remap))
+        case .mask:
+            let originalWidth = Int(geometry.width.rounded()), originalHeight = Int(geometry.height.rounded())
+            let clippedWidth = Int((right - left).rounded()), clippedHeight = Int((bottom - top).rounded())
+            guard originalWidth > 0, originalHeight > 0, clippedWidth > 0, clippedHeight > 0 else { return nil }
+            let offsetX = Int((left - x).rounded()), offsetY = Int((top - y).rounded())
+            let rows = (0..<clippedHeight).map { row -> [Range<Int>] in
+                shape.pixelSpans(row: row + offsetY, width: originalWidth, height: originalHeight).compactMap { span in
+                    let a = max(0, span.lowerBound - offsetX), b = min(clippedWidth, span.upperBound - offsetX)
+                    return a < b ? a..<b : nil
+                }
+            }
+            guard rows.contains(where: { !$0.isEmpty }) else { return nil }
+            clippedShape = .mask(width: clippedWidth, rows: rows)
         }
         if case let .clippedEllipse(rect) = clippedShape {
             let dx = max(0, max(-rect.midX, rect.midX - 1)) / (rect.width / 2)
@@ -145,6 +190,12 @@ struct Selection {
                 previous = current
             }
             return inside
+        }
+        if case .mask = shape {
+            let width = Int(geometry.width.rounded()), height = Int(geometry.height.rounded())
+            guard width > 0, height > 0 else { return false }
+            let column = Int(floor(pointX - x)), row = Int(floor(pointY - y))
+            return shape.pixelSpans(row: row, width: width, height: height).contains { $0.contains(column) }
         }
         guard shape == .ellipse else { return true }
         let dx = (pointX - x - geometry.width / 2) / (geometry.width / 2)

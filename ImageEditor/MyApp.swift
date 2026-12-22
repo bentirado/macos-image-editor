@@ -202,6 +202,11 @@ private struct CanvasToolCommands: Commands {
             }
             .disabled(canvasTool == nil)
 
+            Button("Magic Wand") {
+                canvasTool?.wrappedValue = .magicWand
+            }
+            .disabled(canvasTool == nil)
+
             Button("Move Pixels") {
                 canvasTool?.wrappedValue = .movePixels
             }

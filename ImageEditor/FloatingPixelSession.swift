@@ -247,6 +247,8 @@ struct RotatedMove {
         let bounds = PixelRectangle(x: left, y: top, width: right - left, height: bottom - top)
         let polygon: [CGPoint]
         switch shape {
+        case .mask:
+            polygon = []
         case .rectangle:
             polygon = [CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]
         case .ellipse:
@@ -267,7 +269,30 @@ struct RotatedMove {
             colorSpaceName: source.colorSpaceName, bytesPerRow: 0, bitsPerPixel: 0),
             let output = pixels.bitmapData else { return nil }
         output.initialize(repeating: 0, count: pixels.bytesPerRow * pixels.pixelsHigh)
-        let rotatedShape = SelectionShape.lasso(transformed)
+        let rotatedShape: SelectionShape
+        if case .mask = shape {
+            let sourceRows = (0..<rectangle.height).map {
+                shape.pixelSpans(row: $0, width: rectangle.width, height: rectangle.height)
+            }
+            let rows: [[Range<Int>]] = (0..<bounds.height).map { y in
+                var spans: [Range<Int>] = []
+                var start: Int?
+                for x in 0..<bounds.width {
+                    let dx = Double(left + x) + 0.5 - Double(rectangle.x) - w / 2
+                    let dy = Double(top + y) + 0.5 - Double(rectangle.y) - h / 2
+                    let sx = Int(floor(c * dx + s * dy + w / 2))
+                    let sy = Int(floor(-s * dx + c * dy + h / 2))
+                    let inside = sy >= 0 && sy < sourceRows.count && sourceRows[sy].contains { $0.contains(sx) }
+                    if inside && start == nil { start = x }
+                    if !inside, let first = start { spans.append(first..<x); start = nil }
+                }
+                if let first = start { spans.append(first..<bounds.width) }
+                return spans
+            }
+            rotatedShape = .mask(width: bounds.width, rows: rows)
+        } else {
+            rotatedShape = .lasso(transformed)
+        }
         // Core Graphics interpolates premultiplied colors for free-angle rotations.
         // Exact quarter turns use the sample permutation below without resampling.
         let quarterTurns = radians / (.pi / 2)
