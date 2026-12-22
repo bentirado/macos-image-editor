@@ -110,9 +110,9 @@ struct ContentView: View {
                     .accessibilityValue(activeToolName)
                     .accessibilityIdentifier("active-tool-name")
                 BrushToolbar(settings: $brushSettings)
-                    .opacity(canvasTool == .paintbrush ? 1 : 0)
-                    .allowsHitTesting(canvasTool == .paintbrush)
-                    .accessibilityHidden(canvasTool != .paintbrush)
+                    .opacity((canvasTool == .paintbrush || canvasTool == .eraser) ? 1 : 0)
+                    .allowsHitTesting(canvasTool == .paintbrush || canvasTool == .eraser)
+                    .accessibilityHidden(canvasTool != .paintbrush && canvasTool != .eraser)
             }
             .font(.caption)
             .padding(.leading, 14)
@@ -304,6 +304,8 @@ struct ContentView: View {
                 .help("Lasso Select")
             toolButton("Paintbrush", symbol: "paintbrush", tool: .paintbrush)
                 .help("Paintbrush")
+            toolButton("Eraser", symbol: "eraser", tool: .eraser)
+                .help("Eraser (E)")
             toolButton("Magic Wand", symbol: "wand.and.stars", tool: .magicWand)
                 .help("Magic Wand")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
@@ -341,6 +343,7 @@ struct ContentView: View {
         case .selection: "Select"
         case .ellipseSelection: "Ellipse Select"
         case .lassoSelection: "Lasso Select"
+        case .eraser: "Eraser"
         case .paintbrush: "Paintbrush"
         case .magicWand: "Magic Wand"
         case .movePixels: "Move Pixels"
@@ -352,6 +355,7 @@ struct ContentView: View {
         case .selection: "rectangle.dashed"
         case .ellipseSelection: "circle.dashed"
         case .lassoSelection: "lasso"
+        case .eraser: "eraser"
         case .paintbrush: "paintbrush"
         case .magicWand: "wand.and.stars"
         case .movePixels: "arrow.up.and.down.and.arrow.left.and.right"

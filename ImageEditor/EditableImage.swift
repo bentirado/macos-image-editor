@@ -3176,6 +3176,68 @@ final class EditableImage {
 }
 
 extension EditableImage {
+    /// Erases the active layer with one undoable stroke.
+    @discardableResult
+    func erase(points: [CGPoint], settings: BrushSettings, selection: Selection?) -> Bool {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil, !points.isEmpty,
+              settings.size.isFinite, settings.size > 0,
+              points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
+        let radius = min(settings.size / 2, Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)) * 2)
+        guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
+              let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() else { return false }
+        let left = Int(max(0, min(Double(bitmap.pixelsWide), floor(minX - radius))))
+        let top = Int(max(0, min(Double(bitmap.pixelsHigh), floor(minY - radius))))
+        let right = Int(max(0, min(Double(bitmap.pixelsWide), ceil(maxX + radius))))
+        let bottom = Int(max(0, min(Double(bitmap.pixelsHigh), ceil(maxY + radius))))
+        guard right > left, bottom > top, ensureAlphaChannel() else { return false }
+        let rect = PixelRectangle(x: left, y: top, width: right - left, height: bottom - top)
+        guard let previous = makePixelRegion(from: bitmap, rectangle: rect),
+              let output = makePixelRegion(from: bitmap, rectangle: rect) else { return false }
+        var mask = [UInt8](repeating: 0, count: rect.width * rect.height * 4)
+        let localPoints = points.map { CGPoint(x: $0.x - Double(left), y: $0.y - Double(top)) }
+        let localSelection = selection.map { Selection(x: $0.x - Double(left), y: $0.y - Double(top), geometry: $0.geometry, shape: $0.shape) }
+        RasterBrush.stroke(points: localPoints, settings: settings, color: PaintColor(red: 1, green: 1, blue: 1),
+                           width: rect.width, height: rect.height, rgba: &mask, selection: localSelection)
+        var changed = false
+        var samples = [Int](repeating: 0, count: output.samplesPerPixel)
+        guard output.hasAlpha, !samples.isEmpty else { return false }
+        let alphaIndex = output.bitmapFormat.contains(.alphaFirst) ? 0 : samples.count - 1
+        for y in 0..<rect.height {
+            for x in 0..<rect.width {
+                let coverage = Double(mask[(y * rect.width + x) * 4 + 3]) / 255
+                guard coverage > 0 else { continue }
+                samples.withUnsafeMutableBufferPointer { buffer in
+                    guard let pointer = buffer.baseAddress else { return }
+                    previous.getPixel(pointer, atX: x, y: y)
+                    guard pointer[alphaIndex] > 0 else { return }
+                    let remaining = 1 - coverage
+                    if !output.bitmapFormat.contains(.alphaNonpremultiplied) {
+                        for channel in 0..<buffer.count where channel != alphaIndex {
+                            pointer[channel] = Int((Double(pointer[channel]) * remaining).rounded())
+                        }
+                    }
+                    pointer[alphaIndex] = Int((Double(pointer[alphaIndex]) * remaining).rounded())
+                    output.setPixel(pointer, atX: x, y: y)
+                    changed = true
+                }
+            }
+        }
+        guard changed, copyPixelRegion(from: output, toX: left, y: top) else { return false }
+        let before = committedStateToken, after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after)
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    /// Returns the composite below the active layer for an eraser preview.
+    func imageBelowEraserPreview(id: UUID) -> NSImage? {
+        previewBackground(for: id, throughLayerIndex: activeLayerIndex - 1)
+    }
+
     /// Applies one brush stroke to the active layer and records its bounded pixel history.
     @discardableResult
     func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?) -> Bool {

@@ -264,7 +264,12 @@ final class ColorsWindowController: NSObject, ObservableObject, NSWindowDelegate
             onExpansionChange: { [weak self] expanded in self?.resize(expanded: expanded) }).padding(12))
         hosting.sizingOptions = []
         window.contentView = hosting
-        window.center()
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let visible = screen.visibleFrame
+            window.setFrameOrigin(NSPoint(x: visible.minX + 12, y: visible.minY + 12))
+        } else {
+            window.center()
+        }
         panel = window
         if isVisible { window.orderFront(nil) }
     }

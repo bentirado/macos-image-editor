@@ -209,6 +209,12 @@ private struct CanvasToolCommands: Commands {
             .keyboardShortcut("b", modifiers: [])
             .disabled(canvasTool == nil)
 
+            Button("Eraser") {
+                canvasTool?.wrappedValue = .eraser
+            }
+            .keyboardShortcut("e", modifiers: [])
+            .disabled(canvasTool == nil)
+
             Button("Magic Wand") {
                 canvasTool?.wrappedValue = .magicWand
             }

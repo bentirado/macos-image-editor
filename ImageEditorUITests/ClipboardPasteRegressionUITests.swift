@@ -17,7 +17,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -341,7 +341,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
     }
 
     private func editorWindow(in app: XCUIApplication) throws -> XCUIElement {
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -513,11 +513,13 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         }
         let pixelsPerPointX = CGFloat(cgImage.width) / windowFrame.width
         let pixelsPerPointY = CGFloat(cgImage.height) / windowFrame.height
+        // Exclude the workspace margins, which may be covered by the Colors panel.
+        let imageRect = fittedImageRect(in: canvasFrame)
         let canvasRectInWindow = CGRect(
-            x: canvasFrame.minX - windowFrame.minX,
-            y: canvasFrame.minY - windowFrame.minY,
-            width: canvasFrame.width,
-            height: canvasFrame.height
+            x: imageRect.minX - windowFrame.minX,
+            y: imageRect.minY - windowFrame.minY,
+            width: imageRect.width,
+            height: imageRect.height
         )
         let cropRect = CGRect(
             x: canvasRectInWindow.minX * pixelsPerPointX,

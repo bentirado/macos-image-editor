@@ -63,6 +63,7 @@ final class ImageCanvasView: NSView {
     private var brushPoints: [CGPoint] = []
     private var brushPreview: BrushStrokePreview?
     private var brushPreviewID = UUID()
+    private var strokeIsEraser = false
     private var strokeColor: PaintColor?
     private var strokeSettings: BrushSettings?
     private var strokeSelection: Selection?
@@ -282,7 +283,9 @@ final class ImageCanvasView: NSView {
             }
             : nil
         let imageToDraw: NSImage?
-        if brushPreview != nil, activeLayerIsVisible, let base = editableImage?.imageThroughBrushLayer(id: brushPreviewID) {
+        if brushPreview != nil, strokeIsEraser, activeLayerIsVisible, let base = editableImage?.imageBelowEraserPreview(id: brushPreviewID) {
+            imageToDraw = base
+        } else if brushPreview != nil, activeLayerIsVisible, let base = editableImage?.imageThroughBrushLayer(id: brushPreviewID) {
             imageToDraw = base
         } else if let pixelMovePreview {
             imageToDraw = editableImage?.nsImage(forPixelMovePreview: pixelMovePreview)
@@ -354,9 +357,16 @@ final class ImageCanvasView: NSView {
         if activeLayerIsVisible, let geometry = displayGeometry, let preview = brushPreview {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height)).addClip()
-            preview.draw { tile, rect in
-                tile.draw(in: canvasRect(for: rect, using: geometry), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            let context = NSGraphicsContext.current?.cgContext
+            if strokeIsEraser {
+                context?.beginTransparencyLayer(auxiliaryInfo: nil)
+                editableImage?.activeLayerImage.draw(in: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height),
+                    from: .zero, operation: .sourceOver, fraction: 1)
             }
+            preview.draw { tile, rect in
+                tile.draw(in: canvasRect(for: rect, using: geometry), from: .zero, operation: strokeIsEraser ? .destinationOut : .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            if strokeIsEraser { context?.endTransparencyLayer() }
             editableImage?.imageAboveBrushPreview(id: brushPreviewID)?.draw(
                 in: NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height),
                 from: .zero, operation: .sourceOver, fraction: 1)
@@ -498,13 +508,15 @@ final class ImageCanvasView: NSView {
         if editableImage.floatingPixelMove != nil, !editableImage.commitFloatingPixelMove() { return }
         if editableImage.floatingPixelPaste != nil, !editableImage.commitFloatingPixelPaste() { return }
         guard let p = geometry.unboundedImagePoint(fromCanvasPoint: point) else { return }
-        strokeColor = secondary ? secondaryColor : primaryColor
+        strokeIsEraser = tool == .eraser
+        let color = strokeIsEraser ? PaintColor(red: 1, green: 1, blue: 1) : (secondary ? secondaryColor : primaryColor)
+        strokeColor = color
         strokeSettings = brushSettings
         strokeSelection = selectionManager.selection
         brushPoints = [p]
         brushPreviewID = UUID()
         brushPreview = BrushStrokePreview(width: editableImage.bitmap.pixelsWide, height: editableImage.bitmap.pixelsHigh,
-                                          settings: brushSettings, color: secondary ? secondaryColor : primaryColor,
+                                          settings: brushSettings, color: color,
                                           selection: strokeSelection)
         brushPreview?.append([p])
         needsDisplay = true
@@ -521,11 +533,16 @@ final class ImageCanvasView: NSView {
 
     private func finishBrush() {
         if let color = strokeColor, let settings = strokeSettings {
-            _ = editableImage?.paint(points: brushPoints, settings: settings, color: color, selection: strokeSelection)
+            if strokeIsEraser {
+                _ = editableImage?.erase(points: brushPoints, settings: settings, selection: strokeSelection)
+            } else {
+                _ = editableImage?.paint(points: brushPoints, settings: settings, color: color, selection: strokeSelection)
+            }
         }
         brushPoints.removeAll(keepingCapacity: true)
         brushPreview = nil
         strokeColor = nil
+        strokeIsEraser = false
         strokeSettings = nil
         strokeSelection = nil
         needsDisplay = true
@@ -566,7 +583,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        if tool == .paintbrush {
+        if tool == .paintbrush || tool == .eraser {
             beginBrush(at: canvasPoint, secondary: false)
             return
         }

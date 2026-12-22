@@ -2,6 +2,19 @@ import Foundation
 
 /// Rasterizes a stroke in top-left image coordinates into straight RGBA bytes.
 enum RasterBrush {
+    /// Removes alpha with the same coverage as a brush stroke.
+    static func erase(points: [CGPoint], settings: BrushSettings, width: Int, height: Int,
+                      rgba: inout [UInt8], selection: Selection? = nil) {
+        guard width > 0, height > 0, width <= Int.max / height,
+              width * height <= Int.max / 4, rgba.count == width * height * 4 else { return }
+        var mask = [UInt8](repeating: 0, count: rgba.count)
+        stroke(points: points, settings: settings, color: PaintColor(red: 1, green: 1, blue: 1),
+               width: width, height: height, rgba: &mask, selection: selection)
+        for i in stride(from: 3, to: rgba.count, by: 4) {
+            rgba[i] = UInt8((Double(rgba[i]) * (1 - Double(mask[i]) / 255)).rounded())
+        }
+    }
+
     /// Interpolates pointer samples and applies each pixel's maximum coverage once per stroke.
     static func stroke(points: [CGPoint], settings: BrushSettings, color: PaintColor,
                        width: Int, height: Int, rgba: inout [UInt8], selection: Selection? = nil) {

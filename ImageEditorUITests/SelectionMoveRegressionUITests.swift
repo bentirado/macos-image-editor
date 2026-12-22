@@ -16,7 +16,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             app.terminate()
             try? FileManager.default.removeItem(at: fixture.directory)
         }
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -47,7 +47,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             app.terminate()
             try? FileManager.default.removeItem(at: fixture.directory)
         }
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -76,7 +76,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -147,7 +147,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -201,7 +201,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -237,7 +237,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -273,7 +273,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -317,7 +317,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -376,7 +376,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
@@ -409,7 +409,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             try? FileManager.default.removeItem(at: fixture.directory)
         }
 
-        let window = app.windows.firstMatch
+        let window = editorCanvasWindow(in: app)
         if !window.waitForExistence(timeout: 2) {
             app.menuBars.menuBarItems["File"].click()
             app.menuItems["New Window"].click()
