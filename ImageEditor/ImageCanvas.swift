@@ -7,6 +7,7 @@ enum CanvasTool: Hashable {
     case ellipseSelection
     case lassoSelection
     case paintbrush
+    case pencil
     case eraser
     case fillBucket
     case magicWand

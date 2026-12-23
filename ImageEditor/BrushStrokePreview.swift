@@ -10,13 +10,15 @@ final class BrushStrokePreview {
     private let settings: BrushSettings
     private let color: PaintColor
     private let selection: Selection?
+    private let pencil: Bool
 
-    init(width: Int, height: Int, settings: BrushSettings, color: PaintColor, selection: Selection?) {
+    init(width: Int, height: Int, settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false) {
         self.width = width
         self.height = height
         self.settings = settings
         self.color = color
         self.selection = selection
+        self.pencil = pencil
     }
 
     /// Adds one segment, retaining earlier coverage so overlapping samples do not darken it.
@@ -39,8 +41,13 @@ final class BrushStrokePreview {
                 var bytes = [UInt8](repeating: 0, count: w * h * 4)
                 let local = points.map { CGPoint(x: $0.x - Double(x), y: $0.y - Double(y)) }
                 let localSelection = selection.map { Selection(x: $0.x - Double(x), y: $0.y - Double(y), geometry: $0.geometry, shape: $0.shape) }
-                RasterBrush.stroke(points: local, settings: settings, color: color, width: w, height: h,
-                                   rgba: &bytes, selection: localSelection)
+                if pencil {
+                    RasterPencil.stroke(points: local, color: color, width: w, height: h,
+                                        rgba: &bytes, selection: localSelection)
+                } else {
+                    RasterBrush.stroke(points: local, settings: settings, color: color, width: w, height: h,
+                                       rgba: &bytes, selection: localSelection)
+                }
                 guard bytes.contains(where: { $0 != 0 }) else { continue }
                 let key = TileKey(x: tx, y: ty)
                 if tiles[key] == nil {

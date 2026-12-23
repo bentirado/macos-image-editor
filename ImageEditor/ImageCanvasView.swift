@@ -64,6 +64,7 @@ final class ImageCanvasView: NSView {
     private var brushPreview: BrushStrokePreview?
     private var brushPreviewID = UUID()
     private var strokeIsEraser = false
+    private var strokeIsPencil = false
     private var strokeColor: PaintColor?
     private var strokeSettings: BrushSettings?
     private var strokeSelection: Selection?
@@ -509,15 +510,17 @@ final class ImageCanvasView: NSView {
         if editableImage.floatingPixelPaste != nil, !editableImage.commitFloatingPixelPaste() { return }
         guard let p = geometry.unboundedImagePoint(fromCanvasPoint: point) else { return }
         strokeIsEraser = tool == .eraser
+        strokeIsPencil = tool == .pencil
         let color = strokeIsEraser ? PaintColor(red: 1, green: 1, blue: 1) : (secondary ? secondaryColor : primaryColor)
+        let settings = strokeIsPencil ? BrushSettings(size: 1, opacity: 1, hardness: 1) : brushSettings
         strokeColor = color
-        strokeSettings = brushSettings
+        strokeSettings = settings
         strokeSelection = selectionManager.selection
         brushPoints = [p]
         brushPreviewID = UUID()
         brushPreview = BrushStrokePreview(width: editableImage.bitmap.pixelsWide, height: editableImage.bitmap.pixelsHigh,
-                                          settings: brushSettings, color: color,
-                                          selection: strokeSelection)
+                                          settings: settings, color: color,
+                                          selection: strokeSelection, pencil: strokeIsPencil)
         brushPreview?.append([p])
         needsDisplay = true
     }
@@ -536,13 +539,15 @@ final class ImageCanvasView: NSView {
             if strokeIsEraser {
                 _ = editableImage?.erase(points: brushPoints, settings: settings, selection: strokeSelection)
             } else {
-                _ = editableImage?.paint(points: brushPoints, settings: settings, color: color, selection: strokeSelection)
+                _ = editableImage?.paint(points: brushPoints, settings: settings, color: color,
+                                         selection: strokeSelection, pencil: strokeIsPencil)
             }
         }
         brushPoints.removeAll(keepingCapacity: true)
         brushPreview = nil
         strokeColor = nil
         strokeIsEraser = false
+        strokeIsPencil = false
         strokeSettings = nil
         strokeSelection = nil
         needsDisplay = true
@@ -567,18 +572,18 @@ final class ImageCanvasView: NSView {
             applyFill(at: convert(event.locationInWindow, from: nil), color: secondaryColor)
             return
         }
-        guard tool == .paintbrush else { super.rightMouseDown(with: event); return }
+        guard tool == .paintbrush || tool == .pencil else { super.rightMouseDown(with: event); return }
         window?.makeFirstResponder(self)
         beginBrush(at: convert(event.locationInWindow, from: nil), secondary: true)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard tool == .paintbrush else { super.rightMouseDragged(with: event); return }
+        guard tool == .paintbrush || tool == .pencil else { super.rightMouseDragged(with: event); return }
         appendBrush(at: convert(event.locationInWindow, from: nil))
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard tool == .paintbrush else { super.rightMouseUp(with: event); return }
+        guard tool == .paintbrush || tool == .pencil else { super.rightMouseUp(with: event); return }
         appendBrush(at: convert(event.locationInWindow, from: nil))
         finishBrush()
     }
@@ -601,7 +606,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
-        if tool == .paintbrush || tool == .eraser {
+        if tool == .paintbrush || tool == .eraser || tool == .pencil {
             beginBrush(at: canvasPoint, secondary: false)
             return
         }

@@ -3241,7 +3241,7 @@ extension EditableImage {
 
     /// Applies one brush stroke to the active layer and records its bounded pixel history.
     @discardableResult
-    func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?) -> Bool {
+    func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false) -> Bool {
         guard floatingPixelMove == nil, floatingPixelPaste == nil, !points.isEmpty,
               settings.size.isFinite, settings.size > 0,
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
@@ -3262,8 +3262,13 @@ extension EditableImage {
         if let s = selection {
             localSelection = Selection(x: s.x - Double(left), y: s.y - Double(top), geometry: s.geometry, shape: s.shape)
         }
-        RasterBrush.stroke(points: localPoints, settings: settings, color: color, width: rect.width,
-                           height: rect.height, rgba: &bytes, selection: localSelection)
+        if pencil {
+            RasterPencil.stroke(points: localPoints, color: color, width: rect.width,
+                                height: rect.height, rgba: &bytes, selection: localSelection)
+        } else {
+            RasterBrush.stroke(points: localPoints, settings: settings, color: color, width: rect.width,
+                               height: rect.height, rgba: &bytes, selection: localSelection)
+        }
         var changed = false
         // Keep the original sample format and leave uncovered pixels byte-for-byte intact.
         for y in 0..<rect.height {
@@ -3288,7 +3293,8 @@ extension EditableImage {
         guard copyPixelRegion(from: output, toX: left, y: top) else { return false }
         let before = committedStateToken, after = UUID()
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
-                                     beforeStateToken: before, afterStateToken: after)
+                                     beforeStateToken: before, afterStateToken: after,
+                                     compressionThresholdInBytes: undoMemoryLimitInBytes)
         if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
         committedStateToken = after
         refreshImageWrapper()

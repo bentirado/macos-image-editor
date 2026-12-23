@@ -1,5 +1,50 @@
 import Foundation
 
+/// Draws single pixel lines in top-left image coordinates without antialiasing.
+enum RasterPencil {
+    /// Interpolates between the pixels under consecutive pointer samples.
+    static func stroke(points: [CGPoint], color: PaintColor, width: Int, height: Int,
+                       rgba: inout [UInt8], selection: Selection? = nil) {
+        guard width > 0, height > 0, width <= Int.max / height,
+              width * height <= Int.max / 4, rgba.count == width * height * 4 else { return }
+        let channels = [color.red, color.green, color.blue, color.alpha].map { UInt8(($0 * 255).rounded()) }
+        func mark(_ x: Int, _ y: Int) {
+            guard x >= 0, y >= 0, x < width, y < height else { return }
+            if let selection, !selection.contains(imagePoint: CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) { return }
+            let offset = (y * width + x) * 4
+            for channel in 0..<4 { rgba[offset + channel] = channels[channel] }
+        }
+        var previous: (Int, Int)?
+        for point in points {
+            // Bound conversions before turning pointer coordinates into integers.
+            guard point.x.isFinite, point.y.isFinite, abs(point.x) < 1_000_000_000,
+                  abs(point.y) < 1_000_000_000 else { previous = nil; continue }
+            let x = Int(floor(point.x)), y = Int(floor(point.y))
+            if let (startX, startY) = previous {
+                let dx = x - startX, dy = y - startY
+                if abs(dx) >= abs(dy), dx != 0 {
+                    let left = max(0, min(startX, x)), right = min(width - 1, max(startX, x))
+                    if left <= right {
+                        for column in left...right {
+                            let t = Double(column - startX) / Double(dx)
+                            mark(column, Int(floor(Double(startY) + t * Double(dy) + 0.5)))
+                        }
+                    }
+                } else if dy != 0 {
+                    let top = max(0, min(startY, y)), bottom = min(height - 1, max(startY, y))
+                    if top <= bottom {
+                        for row in top...bottom {
+                            let t = Double(row - startY) / Double(dy)
+                            mark(Int(floor(Double(startX) + t * Double(dx) + 0.5)), row)
+                        }
+                    }
+                } else { mark(x, y) }
+            } else { mark(x, y) }
+            previous = (x, y)
+        }
+    }
+}
+
 /// Rasterizes a stroke in top-left image coordinates into straight RGBA bytes.
 enum RasterBrush {
     /// Removes alpha with the same coverage as a brush stroke.
