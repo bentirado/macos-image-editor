@@ -306,6 +306,8 @@ struct ContentView: View {
                 .help("Paintbrush")
             toolButton("Eraser", symbol: "eraser", tool: .eraser)
                 .help("Eraser (E)")
+            toolButton("Fill Bucket", symbol: "drop.fill", tool: .fillBucket)
+                .help("Fill Bucket")
             toolButton("Magic Wand", symbol: "wand.and.stars", tool: .magicWand)
                 .help("Magic Wand")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
@@ -345,6 +347,7 @@ struct ContentView: View {
         case .lassoSelection: "Lasso Select"
         case .eraser: "Eraser"
         case .paintbrush: "Paintbrush"
+        case .fillBucket: "Fill Bucket"
         case .magicWand: "Magic Wand"
         case .movePixels: "Move Pixels"
         }
@@ -357,6 +360,7 @@ struct ContentView: View {
         case .lassoSelection: "lasso"
         case .eraser: "eraser"
         case .paintbrush: "paintbrush"
+        case .fillBucket: "drop.fill"
         case .magicWand: "wand.and.stars"
         case .movePixels: "arrow.up.and.down.and.arrow.left.and.right"
         }

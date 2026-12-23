@@ -110,13 +110,65 @@ final class PixelCutUndoRecord {
     }
 }
 
+/// Losslessly stores packed bitmap bytes and the layout needed to restore them.
+private struct CompressedPixelSnapshot {
+    let data: Data
+    let width: Int
+    let height: Int
+    let bitsPerSample: Int
+    let samplesPerPixel: Int
+    let hasAlpha: Bool
+    let colorSpace: NSColorSpaceName
+    let format: NSBitmapImageRep.Format
+    let bytesPerRow: Int
+    let bitsPerPixel: Int
+    let size: NSSize
+    let expectedBytes: Int
+
+    init?(_ bitmap: NSBitmapImageRep) {
+        guard !bitmap.isPlanar, bitmap.numberOfPlanes == 1,
+              bitmap.bytesPerPlane > 0, let pointer = bitmap.bitmapData else { return nil }
+        let raw = Data(bytes: pointer, count: bitmap.bytesPerPlane)
+        guard let compressed = try? (raw as NSData).compressed(using: .lzfse) as Data,
+              compressed.count < raw.count else { return nil }
+        data = compressed
+        width = bitmap.pixelsWide
+        height = bitmap.pixelsHigh
+        bitsPerSample = bitmap.bitsPerSample
+        samplesPerPixel = bitmap.samplesPerPixel
+        hasAlpha = bitmap.hasAlpha
+        colorSpace = bitmap.colorSpaceName
+        format = bitmap.bitmapFormat
+        bytesPerRow = bitmap.bytesPerRow
+        bitsPerPixel = bitmap.bitsPerPixel
+        size = bitmap.size
+        expectedBytes = raw.count
+    }
+
+    func bitmap() -> NSBitmapImageRep? {
+        guard let raw = try? (data as NSData).decompressed(using: .lzfse) as Data,
+              raw.count == expectedBytes,
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                  bitsPerSample: bitsPerSample, samplesPerPixel: samplesPerPixel, hasAlpha: hasAlpha,
+                  isPlanar: false, colorSpaceName: colorSpace, bitmapFormat: format,
+                  bytesPerRow: bytesPerRow, bitsPerPixel: bitsPerPixel),
+              bitmap.bytesPerPlane == expectedBytes, let destination = bitmap.bitmapData else { return nil }
+        raw.withUnsafeBytes { bytes in
+            if let source = bytes.baseAddress { memcpy(destination, source, expectedBytes) }
+        }
+        bitmap.size = size
+        return bitmap
+    }
+}
+
 /// Stores the paste pixels and prior destination for undo and redo.
 final class PixelPasteUndoRecord {
     let rectangle: PixelRectangle
     let shape: SelectionShape
-    let pastedPixels: NSBitmapImageRep
+    private let pastedPixels: NSBitmapImageRep?
+    private let compressedPastedPixels: CompressedPixelSnapshot?
     private let previousDestinationPixels: NSBitmapImageRep?
-    private let compressedPreviousPixels: Data?
+    private let compressedPreviousPixels: CompressedPixelSnapshot?
     let memoryCostInBytes: Int
     let beforeStateToken: UUID
     let afterStateToken: UUID
@@ -132,30 +184,32 @@ final class PixelPasteUndoRecord {
     ) {
         self.rectangle = rectangle
         self.shape = shape
-        self.pastedPixels = pastedPixels
         let (pasteCost, pasteOverflow) = pastedPixels.bytesPerPlane.multipliedReportingOverflow(by: pastedPixels.numberOfPlanes)
         let (previousCost, previousOverflow) = previousDestinationPixels.bytesPerPlane.multipliedReportingOverflow(by: previousDestinationPixels.numberOfPlanes)
         let (totalCost, totalOverflow) = pasteCost.addingReportingOverflow(previousCost)
-        if !pasteOverflow, !previousOverflow, !totalOverflow, totalCost > memoryLimitInBytes,
-           let png = previousDestinationPixels.representation(using: .png, properties: [:]),
-           png.count < previousCost {
-            compressedPreviousPixels = png
-            self.previousDestinationPixels = nil
-            let (compressedCost, overflow) = pasteCost.addingReportingOverflow(png.count)
-            memoryCostInBytes = overflow ? Int.max : compressedCost
-        } else {
-            compressedPreviousPixels = nil
-            self.previousDestinationPixels = previousDestinationPixels
-            memoryCostInBytes = pasteOverflow || previousOverflow || totalOverflow || totalCost <= 0 ? Int.max : totalCost
-        }
+        let needsCompression = pasteOverflow || previousOverflow || totalOverflow || totalCost > memoryLimitInBytes
+        let compressedPrevious = needsCompression ? CompressedPixelSnapshot(previousDestinationPixels) : nil
+        let previousStoredCost = compressedPrevious?.data.count ?? previousCost
+        let (remainingCost, remainingOverflow) = pasteCost.addingReportingOverflow(previousStoredCost)
+        let needsPasteCompression = needsCompression &&
+            (pasteOverflow || previousOverflow || remainingOverflow || remainingCost > memoryLimitInBytes)
+        let compressedPaste = needsPasteCompression ? CompressedPixelSnapshot(pastedPixels) : nil
+        self.pastedPixels = compressedPaste == nil ? pastedPixels : nil
+        compressedPastedPixels = compressedPaste
+        self.previousDestinationPixels = compressedPrevious == nil ? previousDestinationPixels : nil
+        compressedPreviousPixels = compressedPrevious
+        let (cost, overflow) = (compressedPaste?.data.count ?? pasteCost).addingReportingOverflow(compressedPrevious?.data.count ?? previousCost)
+        memoryCostInBytes = pasteOverflow || previousOverflow || overflow || cost <= 0 ? Int.max : cost
         self.beforeStateToken = beforeStateToken
         self.afterStateToken = afterStateToken
     }
 
     func pixelsBeforePaste() -> NSBitmapImageRep? {
-        if let previousDestinationPixels { return previousDestinationPixels }
-        guard let compressedPreviousPixels else { return nil }
-        return NSBitmapImageRep(data: compressedPreviousPixels)
+        previousDestinationPixels ?? compressedPreviousPixels?.bitmap()
+    }
+
+    func pixelsAfterPaste() -> NSBitmapImageRep? {
+        pastedPixels ?? compressedPastedPixels?.bitmap()
     }
 }
 

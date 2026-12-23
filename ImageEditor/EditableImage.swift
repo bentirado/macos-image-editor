@@ -1434,7 +1434,8 @@ final class EditableImage {
             committedStateToken = cut.afterStateToken
             publishSelectionRestore(for: cut.rectangle, shape: cut.shape)
         case let .paste(paste):
-            guard copyPixelRegion(from: paste.pastedPixels, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
+            guard let pixels = paste.pixelsAfterPaste(),
+                  copyPixelRegion(from: pixels, toX: paste.rectangle.x, y: paste.rectangle.y) else { return false }
             committedStateToken = paste.afterStateToken
             publishSelectionRestore(for: paste.rectangle, shape: paste.shape)
         }
@@ -3288,6 +3289,130 @@ extension EditableImage {
         let before = committedStateToken, after = UUID()
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after)
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+}
+
+extension EditableImage {
+    /// Replaces the four-connected region of the active layer with a color.
+    /// Coordinates are top-left image pixels. A selection clips the replacement.
+    @discardableResult
+    func fill(at point: CGPoint, color: PaintColor, tolerance: UInt8 = 20, selection: Selection? = nil) -> Bool {
+        guard floatingPixelMove == nil, floatingPixelPaste == nil,
+              point.x.isFinite, point.y.isFinite, point.x >= 0, point.y >= 0,
+              point.x < CGFloat(bitmap.pixelsWide), point.y < CGFloat(bitmap.pixelsHigh) else { return false }
+        let x = Int(floor(point.x)), y = Int(floor(point.y))
+        if let selection, !selection.contains(imagePoint: CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) { return false }
+        guard let region = FillBucketRegion.select(bitmap: bitmap, x: x, y: y, tolerance: tolerance)
+                ?? MagicWandSelection.select(bitmap: bitmap, x: x, y: y, tolerance: tolerance),
+              ensureAlphaChannel() else { return false }
+        let rect = PixelRectangle(x: Int(region.x), y: Int(region.y),
+                                  width: Int(region.geometry.width), height: Int(region.geometry.height))
+        guard let previous = makePixelRegion(from: bitmap, rectangle: rect),
+              let output = makePixelRegion(from: bitmap, rectangle: rect),
+              let sample = makePixelRegion(from: bitmap, rectangle: PixelRectangle(x: x, y: y, width: 1, height: 1)),
+              sample.samplesPerPixel > 0 else { return false }
+        guard sample.samplesPerPixel == 4, sample.bitsPerSample == 8,
+              sample.colorSpaceName == .deviceRGB || sample.colorSpaceName == .calibratedRGB else { return false }
+        func byte(_ value: Double) -> Int { Int((value * 255).rounded()) }
+        let alpha = color.alpha
+        let multiplier = sample.bitmapFormat.contains(.alphaNonpremultiplied) ? 1 : alpha
+        let rgb = [byte(color.red * multiplier), byte(color.green * multiplier), byte(color.blue * multiplier)]
+        var replacement = sample.bitmapFormat.contains(.alphaFirst) ? [byte(alpha)] + rgb : rgb + [byte(alpha)]
+        let width = rect.width, height = rect.height
+        var changed = false
+        // Bitmap regions retain the source layout. Write packed samples directly to
+        // avoid crossing the AppKit boundary for every pixel in a large fill.
+        if !output.isPlanar, output.bitsPerPixel == 32, let data = output.bitmapData {
+            let bytes = replacement.map { UInt8($0) }
+            let word = bytes.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+            let repeated = Array(repeating: word, count: width)
+            let integralSelection = selection.map {
+                $0.x.rounded() == $0.x && $0.y.rounded() == $0.y &&
+                $0.geometry.width.rounded() == $0.geometry.width &&
+                $0.geometry.height.rounded() == $0.geometry.height
+            } ?? false
+            for row in 0..<height {
+                let imageY = rect.y + row
+                let spans = region.shape.pixelSpans(row: row, width: width, height: height)
+                var allowed: [Range<Int>]? = nil
+                if let selection, integralSelection {
+                    let localY = imageY - Int(selection.y)
+                    let selectionWidth = Int(selection.geometry.width)
+                    let selectionHeight = Int(selection.geometry.height)
+                    allowed = selection.shape.pixelSpans(row: localY, width: selectionWidth, height: selectionHeight).map {
+                        ($0.lowerBound + Int(selection.x) - rect.x)..<($0.upperBound + Int(selection.x) - rect.x)
+                    }
+                }
+                let rowData = data.advanced(by: row * output.bytesPerRow)
+                for span in spans {
+                    let writable: [Range<Int>]
+                    if let allowed {
+                        writable = allowed.compactMap {
+                            let left = max(span.lowerBound, $0.lowerBound)
+                            let right = min(span.upperBound, $0.upperBound)
+                            return left < right ? left..<right : nil
+                        }
+                    } else {
+                        writable = [span]
+                    }
+                    for range in writable {
+                        if selection == nil || integralSelection {
+                            repeated.withUnsafeBytes { reference in
+                                guard let expected = reference.baseAddress else { return }
+                                let destination = rowData.advanced(by: range.lowerBound * 4)
+                                let length = range.count * 4
+                                if memcmp(destination, expected, length) != 0 {
+                                    memcpy(destination, expected, length)
+                                    changed = true
+                                }
+                            }
+                            continue
+                        }
+                        for column in range {
+                            if let selection, !integralSelection, !selection.contains(imagePoint: CGPoint(
+                                x: Double(rect.x + column) + 0.5, y: Double(imageY) + 0.5)) { continue }
+                            let pixel = rowData.advanced(by: column * 4)
+                            if pixel[0] == bytes[0] && pixel[1] == bytes[1] &&
+                                pixel[2] == bytes[2] && pixel[3] == bytes[3] { continue }
+                            pixel[0] = bytes[0]
+                            pixel[1] = bytes[1]
+                            pixel[2] = bytes[2]
+                            pixel[3] = bytes[3]
+                            changed = true
+                        }
+                    }
+                }
+            }
+        } else {
+            var old = replacement
+            for row in 0..<height {
+                for span in region.shape.pixelSpans(row: row, width: width, height: height) {
+                    for column in span {
+                        if let selection, !selection.contains(imagePoint: CGPoint(
+                            x: Double(rect.x + column) + 0.5, y: Double(rect.y + row) + 0.5)) { continue }
+                        old.withUnsafeMutableBufferPointer { buffer in
+                            guard let p = buffer.baseAddress else { return }
+                            output.getPixel(p, atX: column, y: row)
+                            guard !buffer.elementsEqual(replacement) else { return }
+                            replacement.withUnsafeMutableBufferPointer { value in
+                                if let p = value.baseAddress { output.setPixel(p, atX: column, y: row) }
+                            }
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+        guard changed, copyPixelRegion(from: output, toX: rect.x, y: rect.y) else { return false }
+        let before = committedStateToken, after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after,
+                                     compressionThresholdInBytes: undoMemoryLimitInBytes)
         if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
         committedStateToken = after
         refreshImageWrapper()

@@ -73,7 +73,7 @@ enum MagicWandSelection {
     }
 
     /// Converts the active layer to straight RGBA samples for color comparison.
-    static func select(bitmap: NSBitmapImageRep, x: Int, y: Int) -> Selection? {
+    static func select(bitmap: NSBitmapImageRep, x: Int, y: Int, tolerance: UInt8 = 20) -> Selection? {
         let width = bitmap.pixelsWide, height = bitmap.pixelsHigh
         guard width > 0, height > 0, x >= 0, y >= 0, x < width, y < height,
               width <= Int.max / height, width * height <= Int.max / 4,
@@ -94,6 +94,6 @@ enum MagicWandSelection {
                 }
             }
         }
-        return select(rgba: rgba, width: width, height: height, x: x, y: y)
+        return select(rgba: rgba, width: width, height: height, x: x, y: y, tolerance: tolerance)
     }
 }

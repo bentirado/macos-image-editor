@@ -548,7 +548,25 @@ final class ImageCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Applies a fill after committing any floating edit.
+    private func applyFill(at canvasPoint: CGPoint, color: PaintColor) {
+        guard let point = displayGeometry?.imagePoint(fromCanvasPoint: canvasPoint), let editableImage else { return }
+        if editableImage.floatingPixelPaste != nil {
+            guard editableImage.commitFloatingPixelPaste() else { return }
+        }
+        if editableImage.floatingPixelMove != nil {
+            guard editableImage.commitFloatingPixelMove() else { return }
+        }
+        _ = editableImage.fill(at: point, color: color, selection: selectionManager.selection)
+        needsDisplay = true
+    }
+
     override func rightMouseDown(with event: NSEvent) {
+        if tool == .fillBucket {
+            window?.makeFirstResponder(self)
+            applyFill(at: convert(event.locationInWindow, from: nil), color: secondaryColor)
+            return
+        }
         guard tool == .paintbrush else { super.rightMouseDown(with: event); return }
         window?.makeFirstResponder(self)
         beginBrush(at: convert(event.locationInWindow, from: nil), secondary: true)
@@ -585,6 +603,11 @@ final class ImageCanvasView: NSView {
 
         if tool == .paintbrush || tool == .eraser {
             beginBrush(at: canvasPoint, secondary: false)
+            return
+        }
+
+        if tool == .fillBucket {
+            applyFill(at: canvasPoint, color: primaryColor)
             return
         }
 
