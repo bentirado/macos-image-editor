@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var primaryColor = PaintColor(red: 0, green: 0, blue: 0)
     @State private var secondaryColor = PaintColor(red: 1, green: 1, blue: 1)
     @State private var brushSettings = BrushSettings(size: 12, opacity: 1, hardness: 1)
+    @State private var lineSettings = LineSettings()
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
     @State private var selectAllRequest = 0
@@ -113,6 +114,9 @@ struct ContentView: View {
                     .opacity((canvasTool == .paintbrush || canvasTool == .eraser) ? 1 : 0)
                     .allowsHitTesting(canvasTool == .paintbrush || canvasTool == .eraser)
                     .accessibilityHidden(canvasTool != .paintbrush && canvasTool != .eraser)
+                if canvasTool == .line {
+                    LineToolbar(settings: $lineSettings)
+                }
             }
             .font(.caption)
             .padding(.leading, 14)
@@ -127,6 +131,7 @@ struct ContentView: View {
                     editableImage: editableImage,
                     tool: canvasTool,
                     brushSettings: brushSettings,
+                    lineSettings: lineSettings,
                     primaryColor: primaryColor,
                     secondaryColor: secondaryColor,
                     viewport: canvasViewport,
@@ -306,6 +311,8 @@ struct ContentView: View {
                 .help("Paintbrush")
             toolButton("Pencil", symbol: "pencil", tool: .pencil)
                 .help("Pencil (P)")
+            toolButton("Line", symbol: "line.diagonal", tool: .line)
+                .help("Line (L). Drag the center handle to curve, Return to apply, Escape to cancel.")
             toolButton("Eraser", symbol: "eraser", tool: .eraser)
                 .help("Eraser (E)")
             toolButton("Fill Bucket", symbol: "drop.fill", tool: .fillBucket)
@@ -350,6 +357,7 @@ struct ContentView: View {
         case .eraser: "Eraser"
         case .paintbrush: "Paintbrush"
         case .pencil: "Pencil"
+        case .line: "Line"
         case .fillBucket: "Fill Bucket"
         case .magicWand: "Magic Wand"
         case .movePixels: "Move Pixels"
@@ -364,6 +372,7 @@ struct ContentView: View {
         case .eraser: "eraser"
         case .paintbrush: "paintbrush"
         case .pencil: "pencil"
+        case .line: "line.diagonal"
         case .fillBucket: "drop.fill"
         case .magicWand: "wand.and.stars"
         case .movePixels: "arrow.up.and.down.and.arrow.left.and.right"
@@ -532,6 +541,7 @@ struct ContentView: View {
             destination = rememberedURL
         }
 
+        editableImage.finishPendingLine()
         guard let data = ImageExporter.pngData(from: editableImage) else {
             documentError = ("Unable to Save PNG", "The current image state could not be encoded as PNG.")
             return .failed

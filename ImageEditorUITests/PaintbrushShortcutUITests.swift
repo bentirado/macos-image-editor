@@ -5,7 +5,7 @@ import XCTest
 final class PaintbrushShortcutUITests: XCTestCase {
     func testToolbarIdentifiesSelectedTool() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 
@@ -22,7 +22,7 @@ final class PaintbrushShortcutUITests: XCTestCase {
 
     func testSwitchingToPaintbrushKeepsCanvasPositionAndSize() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 
@@ -43,7 +43,7 @@ final class PaintbrushShortcutUITests: XCTestCase {
 
     func testBSelectsPaintbrush() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 

@@ -8,6 +8,7 @@ enum CanvasTool: Hashable {
     case lassoSelection
     case paintbrush
     case pencil
+    case line
     case eraser
     case fillBucket
     case magicWand
@@ -20,6 +21,7 @@ struct ImageCanvas: NSViewRepresentable {
     let editableImage: EditableImage?
     let tool: CanvasTool
     let brushSettings: BrushSettings
+    let lineSettings: LineSettings
     let primaryColor: PaintColor
     let secondaryColor: PaintColor
     let viewport: CanvasViewport
@@ -56,6 +58,7 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.onSelectionChange = onSelectionChange
         nsView.applySelectionRestoreIfNeeded()
         nsView.brushSettings = brushSettings
+        nsView.lineSettings = lineSettings
         nsView.primaryColor = primaryColor
         nsView.secondaryColor = secondaryColor
         nsView.tool = tool

@@ -10,7 +10,7 @@ final class LayerStackRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             if app.state != .notRunning {

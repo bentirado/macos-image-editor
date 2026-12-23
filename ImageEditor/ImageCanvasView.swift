@@ -48,6 +48,12 @@ final class ImageCanvasView: NSView {
     var editableImage: EditableImage? {
         didSet {
             if oldValue !== editableImage {
+                oldValue?.commitPendingLine = nil
+                linePoints = []
+                lineDrag = nil
+                lineColor = nil
+                brushPreview = nil
+                editableImage?.commitPendingLine = { [weak self] in self?.finishLine(commit: true) }
                 clearSelection()
                 dragOperation = nil
                 creationPreview = nil
@@ -58,6 +64,25 @@ final class ImageCanvasView: NSView {
         }
     }
     var brushSettings = BrushSettings(size: 12, opacity: 1, hardness: 1)
+    var lineSettings = LineSettings() {
+        didSet {
+            if oldValue.curvePointCount != lineSettings.curvePointCount, linePoints.count >= 2 {
+                let count = min(8, max(0, lineSettings.curvePointCount))
+                let previous = linePoints
+                linePoints = (0..<(count + 2)).map { index in
+                    RasterLine.point(on: previous, at: Double(index) / Double(count + 1))
+                }
+                lineDrag = nil
+                lineCreating = false
+            }
+            if oldValue != lineSettings, !linePoints.isEmpty { updateLinePreview() }
+        }
+    }
+    private var linePoints: [CGPoint] = []
+    private var lineDrag: Int?
+    private var lineCreating = false
+    private var lineColor: PaintColor?
+    private var lineSelection: Selection?
     var primaryColor = PaintColor(red: 0, green: 0, blue: 0)
     var secondaryColor = PaintColor(red: 1, green: 1, blue: 1)
     private var brushPoints: [CGPoint] = []
@@ -71,6 +96,7 @@ final class ImageCanvasView: NSView {
     var onSelectionChange: ((Selection?) -> Void)?
     var tool: CanvasTool = .selection {
         didSet {
+            if oldValue == .line, tool != .line { finishLine(commit: true) }
             if oldValue != tool, case .create? = dragOperation {
                 dragOperation = nil
                 creationPreview = nil
@@ -159,6 +185,7 @@ final class ImageCanvasView: NSView {
     /// Replaces the outline with the full image after any floating edit has been settled.
     func selectEntireImage() {
         guard tool != .movePixels, let editableImage else { return }
+        editableImage.commitPendingLine?()
 
         // Committing publishes an outline for history. The new selection supersedes it.
         lastAppliedSelectionRestoreVersion = editableImage.selectionRestoreVersion
@@ -203,6 +230,10 @@ final class ImageCanvasView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if !linePoints.isEmpty {
+            if event.keyCode == 53 { finishLine(commit: false); return }
+            if event.keyCode == 36 || event.keyCode == 76 { finishLine(commit: true); return }
+        }
         if event.keyCode == 53, case .create? = dragOperation {
             dragOperation = nil
             creationPreview = nil
@@ -373,6 +404,17 @@ final class ImageCanvasView: NSView {
                 from: .zero, operation: .sourceOver, fraction: 1)
             NSGraphicsContext.restoreGraphicsState()
         }
+        if let geometry = displayGeometry, linePoints.count >= 2 {
+            for point in linePoints {
+                let position = geometry.canvasPoint(fromImagePoint: point)
+                let handle = NSBezierPath(ovalIn: NSRect(x: position.x - 4, y: position.y - 4, width: 8, height: 8))
+                NSColor.white.setFill()
+                handle.fill()
+                NSColor.systemBlue.setStroke()
+                handle.lineWidth = 1.5
+                handle.stroke()
+            }
+        }
         if !lassoPoints.isEmpty, let geometry = displayGeometry {
             NSGraphicsContext.saveGraphicsState()
             let path = NSBezierPath()
@@ -503,6 +545,75 @@ final class ImageCanvasView: NSView {
             .first(where: { visible.contains($0) }) ?? center
     }
     
+    private func updateLinePreview() {
+        guard let image = editableImage, linePoints.count >= 2, let color = lineColor else { return }
+        let settings = BrushSettings(size: lineSettings.width, opacity: 1, hardness: 1)
+        brushPreviewID = UUID()
+        brushPreview = BrushStrokePreview(width: image.bitmap.pixelsWide, height: image.bitmap.pixelsHigh,
+            settings: settings, color: color, selection: lineSelection, line: lineSettings)
+        brushPreview?.append(linePoints)
+        needsDisplay = true
+    }
+
+    /// Commits the editable line as one layer edit, or discards its preview.
+    func finishLine(commit: Bool) {
+        editableImage?.hasPendingLine = false
+        if commit, linePoints.count >= 2, let color = lineColor {
+            let settings = BrushSettings(size: lineSettings.width, opacity: 1, hardness: 1)
+            _ = editableImage?.paint(points: linePoints, settings: settings, color: color,
+                                     selection: lineSelection, line: lineSettings)
+        }
+        linePoints = []
+        lineDrag = nil
+        lineCreating = false
+        lineColor = nil
+        lineSelection = nil
+        brushPreview = nil
+        needsDisplay = true
+    }
+
+    private func beginLine(at canvasPoint: CGPoint, secondary: Bool = false) {
+        guard let geometry = displayGeometry, let image = editableImage,
+              let point = geometry.unboundedImagePoint(fromCanvasPoint: canvasPoint) else { return }
+        if !linePoints.isEmpty {
+            let handles = linePoints.map { geometry.canvasPoint(fromImagePoint: $0) }
+            if let index = handles.indices.min(by: {
+                hypot(handles[$0].x - canvasPoint.x, handles[$0].y - canvasPoint.y) < hypot(handles[$1].x - canvasPoint.x, handles[$1].y - canvasPoint.y)
+            }), hypot(handles[index].x - canvasPoint.x, handles[index].y - canvasPoint.y) <= 10 {
+                lineDrag = index
+                return
+            }
+            finishLine(commit: true)
+        }
+        if image.floatingPixelMove != nil, !image.commitFloatingPixelMove() { return }
+        if image.floatingPixelPaste != nil, !image.commitFloatingPixelPaste() { return }
+        let count = min(8, max(0, lineSettings.curvePointCount))
+        linePoints = Array(repeating: point, count: count + 2)
+        image.hasPendingLine = true
+        lineColor = secondary ? secondaryColor : primaryColor
+        lineSelection = selectionManager.selection
+        lineDrag = linePoints.count - 1
+        lineCreating = true
+        updateLinePreview()
+    }
+
+    private func dragLine(to canvasPoint: CGPoint) {
+        guard let index = lineDrag, linePoints.count >= 2,
+              let point = displayGeometry?.unboundedImagePoint(fromCanvasPoint: canvasPoint) else { return }
+        if lineCreating {
+            let start = linePoints[0]
+            let last = linePoints.count - 1
+            for i in 1...last {
+                let t = Double(i) / Double(last)
+                linePoints[i] = CGPoint(x: start.x + (point.x - start.x) * t, y: start.y + (point.y - start.y) * t)
+            }
+        } else {
+            guard linePoints.indices.contains(index) else { return }
+            linePoints[index] = point
+        }
+        updateLinePreview()
+    }
+
     /// Brush input uses unbounded image coordinates so strokes can enter and leave the canvas.
     private func beginBrush(at point: CGPoint, secondary: Bool) {
         guard let geometry = displayGeometry, let editableImage else { return }
@@ -567,6 +678,11 @@ final class ImageCanvasView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if tool == .line {
+            window?.makeFirstResponder(self)
+            beginLine(at: convert(event.locationInWindow, from: nil), secondary: true)
+            return
+        }
         if tool == .fillBucket {
             window?.makeFirstResponder(self)
             applyFill(at: convert(event.locationInWindow, from: nil), color: secondaryColor)
@@ -578,11 +694,13 @@ final class ImageCanvasView: NSView {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if tool == .line { dragLine(to: convert(event.locationInWindow, from: nil)); return }
         guard tool == .paintbrush || tool == .pencil else { super.rightMouseDragged(with: event); return }
         appendBrush(at: convert(event.locationInWindow, from: nil))
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if tool == .line { dragLine(to: convert(event.locationInWindow, from: nil)); lineDrag = nil; lineCreating = false; return }
         guard tool == .paintbrush || tool == .pencil else { super.rightMouseUp(with: event); return }
         appendBrush(at: convert(event.locationInWindow, from: nil))
         finishBrush()
@@ -610,6 +728,8 @@ final class ImageCanvasView: NSView {
             beginBrush(at: canvasPoint, secondary: false)
             return
         }
+
+        if tool == .line { beginLine(at: canvasPoint); return }
 
         if tool == .fillBucket {
             applyFill(at: canvasPoint, color: primaryColor)
@@ -748,6 +868,7 @@ final class ImageCanvasView: NSView {
         }
 
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if lineDrag != nil { dragLine(to: canvasPoint); return }
         if strokeColor != nil { appendBrush(at: canvasPoint); return }
         if case let .pan(startPoint, startingOffset) = dragOperation {
             viewport?.setPanOffset(
@@ -777,6 +898,7 @@ final class ImageCanvasView: NSView {
     
     override func mouseUp(with event: NSEvent) {
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if lineDrag != nil { dragLine(to: canvasPoint); lineDrag = nil; lineCreating = false; return }
         if strokeColor != nil { appendBrush(at: canvasPoint); finishBrush(); return }
         if case let .pan(startPoint, startingOffset) = dragOperation {
             viewport?.setPanOffset(

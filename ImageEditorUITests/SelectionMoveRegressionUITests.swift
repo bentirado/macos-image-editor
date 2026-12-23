@@ -10,7 +10,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -41,7 +41,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -69,7 +69,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -140,7 +140,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -177,7 +177,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
     /// The canvas shortcut leaves native Select All available in text fields.
     func testSelectAllShortcutInNewCanvasFieldSelectsText() throws {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         defer { app.terminate() }
 
         app.typeKey("n", modifierFlags: .command)
@@ -194,7 +194,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -230,7 +230,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -266,7 +266,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -310,7 +310,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -367,7 +367,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             if app.state != .notRunning {
@@ -400,7 +400,7 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         let fixture = try makeLargeFixture(width: 2048, height: 2048)
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             if app.state != .notRunning {

@@ -10,7 +10,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -94,7 +94,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture(solid: true)
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -148,7 +148,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -180,7 +180,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -226,7 +226,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -267,7 +267,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()
@@ -294,7 +294,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer {
             app.terminate()

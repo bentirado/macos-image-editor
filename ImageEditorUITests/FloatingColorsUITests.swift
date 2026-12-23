@@ -5,7 +5,7 @@ import XCTest
 final class FloatingColorsUITests: XCTestCase {
     func testColorSwatchesOverlapDiagonally() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 
@@ -33,7 +33,7 @@ final class FloatingColorsUITests: XCTestCase {
 
     func testCompactColorsPlacesSwatchesAndMoreAboveWheelAndPalette() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 
@@ -58,7 +58,7 @@ final class FloatingColorsUITests: XCTestCase {
 
     func testExpandedColorsUsesCompactTwoColumnLayout() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 
@@ -94,7 +94,7 @@ final class FloatingColorsUITests: XCTestCase {
 
     func testMoreExpandsColorsToTheRightWithoutScrolling() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 
@@ -127,7 +127,7 @@ final class FloatingColorsUITests: XCTestCase {
 
     func testViewMenuTogglesColorsWindow() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 

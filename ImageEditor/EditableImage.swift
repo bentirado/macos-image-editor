@@ -100,6 +100,15 @@ final class EditableImage {
     private var cachedMoveBackground: (sessionID: UUID, image: NSImage)?
     private var cachedMoveForeground: (sessionID: UUID, image: NSImage)?
 
+    /// Tracks the line preview owned by the canvas until it is committed or canceled.
+    var hasPendingLine = false
+    @ObservationIgnored var commitPendingLine: (() -> Void)?
+
+    /// Commits the canvas preview before an operation changes the document.
+    func finishPendingLine() {
+        if hasPendingLine { commitPendingLine?() }
+    }
+
     private var activeLayer: EditableLayer { layers[activeLayerIndex] }
     private(set) var bitmap: NSBitmapImageRep {
         get { activeLayer.state.bitmap }
@@ -218,6 +227,7 @@ final class EditableImage {
     /// Removes a layer unless it is the document's final remaining layer.
     @discardableResult
     func deleteLayer(id: UUID) -> Bool {
+        finishPendingLine()
         guard layers.count > 1,
               let index = layers.firstIndex(where: { $0.id == id }) else {
             return false
@@ -266,6 +276,7 @@ final class EditableImage {
     /// Moves a layer to a bottom-to-top stack index.
     @discardableResult
     func moveLayer(id: UUID, toIndex destinationIndex: Int) -> Bool {
+        finishPendingLine()
         guard let sourceIndex = layers.firstIndex(where: { $0.id == id }),
               layers.indices.contains(destinationIndex) else {
             return false
@@ -282,6 +293,7 @@ final class EditableImage {
     /// Changes whether a layer contributes to the rendered and exported composite.
     @discardableResult
     func setLayerVisibility(id: UUID, isVisible: Bool) -> Bool {
+        finishPendingLine()
         guard let layer = layers.first(where: { $0.id == id }) else { return false }
         guard layer.isVisible != isVisible else { return true }
         layer.isVisible = isVisible
@@ -541,6 +553,7 @@ final class EditableImage {
 
     /// Commits the one floating edit supported by the active layer, or fails without changing layers.
     private func commitFloatingEditForActiveLayer() -> Bool {
+        finishPendingLine()
         let hasFloatingMove = floatingPixelMove != nil
         let hasFloatingPaste = floatingPixelPaste != nil
         guard !(hasFloatingMove && hasFloatingPaste) else { return false }
@@ -991,13 +1004,13 @@ final class EditableImage {
 
     /// Discarding the document also loses pasted pixels that are still a preview.
     var requiresSaveConfirmation: Bool {
-        hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
+        hasPendingLine || hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
     }
 
     /// Whether the current state supports undo, including canceling a floating preview.
     var canUndoPixelMove: Bool {
         _ = revision
-        if floatingPixelMove != nil || floatingPixelPaste != nil {
+        if hasPendingLine || floatingPixelMove != nil || floatingPixelPaste != nil {
             return true
         }
         return !documentUndo.isEmpty
@@ -1093,6 +1106,7 @@ final class EditableImage {
 
     /// Captures a selection once so pointer movement can redraw it without copying pixels each frame.
     func beginPixelMove(in selection: Selection) -> PixelMoveSession? {
+        finishPendingLine()
         guard supportsPixelMovement,
               let rectangle = pixelRectangle(for: selection),
               ensureAlphaChannel(),
@@ -1113,6 +1127,7 @@ final class EditableImage {
 
     /// Returns an independent pixel snapshot of a valid selection without changing the image.
     func copyPixels(in selection: Selection) -> NSBitmapImageRep? {
+        finishPendingLine()
         guard floatingPixelMove == nil, floatingPixelPaste == nil,
               let selectionRectangle = pixelRectangle(for: selection) else { return nil }
         guard let region = makePixelRegion(from: bitmap, rectangle: selectionRectangle) else { return nil }
@@ -1135,6 +1150,7 @@ final class EditableImage {
     /// Removes selected pixels after creating the snapshot that should be written to the clipboard.
     @discardableResult
     func cutPixels(in selection: Selection) -> NSBitmapImageRep? {
+        finishPendingLine()
         guard floatingPixelMove == nil, floatingPixelPaste == nil,
               let rectangle = pixelRectangle(for: selection),
               ensureAlphaChannel(),
@@ -1166,6 +1182,7 @@ final class EditableImage {
 
     /// Captures the complete clipboard image. Optionally grows every layer before centering the paste.
     func beginPixelPaste(_ source: NSBitmapImageRep, expandingCanvas: Bool = false) -> PixelPasteSession? {
+        finishPendingLine()
         guard floatingPixelMove == nil, floatingPixelPaste == nil,
               source.pixelsWide > 0, source.pixelsHigh > 0 else { return nil }
         let width = max(bitmap.pixelsWide, source.pixelsWide)
@@ -1273,6 +1290,7 @@ final class EditableImage {
     /// Undoes the latest committed pixel move, or cancels a floating preview first.
     @discardableResult
     func undoPixelMove() -> Bool {
+        finishPendingLine()
         if floatingPixelPaste != nil {
             floatingPixelPaste = nil
             publishSelectionClear()
@@ -1372,6 +1390,7 @@ final class EditableImage {
     /// Redoes the latest undone pixel move unless a floating preview is active.
     @discardableResult
     func redoPixelMove() -> Bool {
+        finishPendingLine()
         guard floatingPixelMove == nil, floatingPixelPaste == nil,
               let action = documentRedo.last else { return false }
         let succeeded: Bool
@@ -3241,17 +3260,19 @@ extension EditableImage {
 
     /// Applies one brush stroke to the active layer and records its bounded pixel history.
     @discardableResult
-    func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false) -> Bool {
+    func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false,
+               line: LineSettings? = nil) -> Bool {
         guard floatingPixelMove == nil, floatingPixelPaste == nil, !points.isEmpty,
               settings.size.isFinite, settings.size > 0,
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
-        let radius = min(settings.size / 2, Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)) * 2)
+        let radius = min(line.map { $0.width * 5 } ?? (settings.size / 2), Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)) * 2)
         guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
               let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() else { return false }
-        let left = Int(max(0, min(Double(bitmap.pixelsWide), floor(minX - radius))))
-        let top = Int(max(0, min(Double(bitmap.pixelsHigh), floor(minY - radius))))
-        let right = Int(max(0, min(Double(bitmap.pixelsWide), ceil(maxX + radius))))
-        let bottom = Int(max(0, min(Double(bitmap.pixelsHigh), ceil(maxY + radius))))
+        let curveBounds = line == nil ? nil : RasterLine.bounds(points: points)
+        let left = Int(max(0, min(Double(bitmap.pixelsWide), floor(min(minX, curveBounds?.minX ?? minX) - radius))))
+        let top = Int(max(0, min(Double(bitmap.pixelsHigh), floor(min(minY, curveBounds?.minY ?? minY) - radius))))
+        let right = Int(max(0, min(Double(bitmap.pixelsWide), ceil(max(maxX, curveBounds?.maxX ?? maxX) + radius))))
+        let bottom = Int(max(0, min(Double(bitmap.pixelsHigh), ceil(max(maxY, curveBounds?.maxY ?? maxY) + radius))))
         guard right > left, bottom > top, ensureAlphaChannel() else { return false }
         let rect = PixelRectangle(x: left, y: top, width: right - left, height: bottom - top)
         guard let previous = makePixelRegion(from: bitmap, rectangle: rect),
@@ -3262,7 +3283,10 @@ extension EditableImage {
         if let s = selection {
             localSelection = Selection(x: s.x - Double(left), y: s.y - Double(top), geometry: s.geometry, shape: s.shape)
         }
-        if pencil {
+        if let line, localPoints.count >= 2 {
+            RasterLine.stroke(points: localPoints, settings: line, color: color, width: rect.width,
+                height: rect.height, rgba: &bytes, selection: localSelection)
+        } else if pencil {
             RasterPencil.stroke(points: localPoints, color: color, width: rect.width,
                                 height: rect.height, rgba: &bytes, selection: localSelection)
         } else {
