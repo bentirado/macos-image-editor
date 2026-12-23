@@ -11,9 +11,8 @@ final class TransparencyRenderingUITests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: imageURL.deletingLastPathComponent()) }
 
         let app = XCUIApplication()
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = imageURL.path
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         defer { app.terminate() }
 

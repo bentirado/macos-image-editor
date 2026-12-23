@@ -252,6 +252,12 @@ final class ColorsWindowController: NSObject, ObservableObject, NSWindowDelegate
 
     func configure(primary: Binding<PaintColor>, secondary: Binding<PaintColor>) {
         guard panel == nil else { return }
+#if DEBUG
+        // Canvas UI tests run on small displays where the floating panel can cover the canvas.
+        if ProcessInfo.processInfo.environment["IMAGE_EDITOR_UI_TEST_HIDE_COLORS"] == "1" {
+            isVisible = false
+        }
+#endif
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 240, height: 285),
                              styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
                              backing: .buffered, defer: false)

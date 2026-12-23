@@ -402,8 +402,7 @@ final class BlankCanvasUITests: XCTestCase {
     private func launchEditor() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
-        app.launch()
+        app.launchWithoutRestoredWindows()
         app.activate()
         return app
     }
