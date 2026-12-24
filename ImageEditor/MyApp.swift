@@ -215,6 +215,10 @@ private struct CanvasToolCommands: Commands {
             .keyboardShortcut("p", modifiers: [])
             .disabled(canvasTool == nil)
 
+            Button("Shape") { canvasTool?.wrappedValue = .shape }
+                .keyboardShortcut("o", modifiers: [])
+                .disabled(canvasTool == nil)
+
             Button("Line") {
                 canvasTool?.wrappedValue = .line
             }

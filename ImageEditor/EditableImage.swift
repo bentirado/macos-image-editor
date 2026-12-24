@@ -101,12 +101,15 @@ final class EditableImage {
     private var cachedMoveForeground: (sessionID: UUID, image: NSImage)?
 
     /// Tracks the line preview owned by the canvas until it is committed or canceled.
+    var hasPendingShape = false
+    @ObservationIgnored var commitPendingShape: (() -> Void)?
     var hasPendingLine = false
     @ObservationIgnored var commitPendingLine: (() -> Void)?
 
     /// Commits the canvas preview before an operation changes the document.
     func finishPendingLine() {
         if hasPendingLine { commitPendingLine?() }
+        if hasPendingShape { commitPendingShape?() }
     }
 
     private var activeLayer: EditableLayer { layers[activeLayerIndex] }
@@ -1004,13 +1007,13 @@ final class EditableImage {
 
     /// Discarding the document also loses pasted pixels that are still a preview.
     var requiresSaveConfirmation: Bool {
-        hasPendingLine || hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
+        hasPendingShape || hasPendingLine || hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
     }
 
     /// Whether the current state supports undo, including canceling a floating preview.
     var canUndoPixelMove: Bool {
         _ = revision
-        if hasPendingLine || floatingPixelMove != nil || floatingPixelPaste != nil {
+        if hasPendingShape || hasPendingLine || floatingPixelMove != nil || floatingPixelPaste != nil {
             return true
         }
         return !documentUndo.isEmpty
@@ -3261,11 +3264,11 @@ extension EditableImage {
     /// Applies one brush stroke to the active layer and records its bounded pixel history.
     @discardableResult
     func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false,
-               line: LineSettings? = nil) -> Bool {
+               line: LineSettings? = nil, shape: ShapeSettings? = nil, secondary: PaintColor = PaintColor(red: 1, green: 1, blue: 1)) -> Bool {
         guard floatingPixelMove == nil, floatingPixelPaste == nil, !points.isEmpty,
               settings.size.isFinite, settings.size > 0,
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
-        let radius = min(line.map { $0.width * 5 } ?? (settings.size / 2), Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)) * 2)
+        let radius = min(shape?.width ?? line.map { $0.width * 5 } ?? (settings.size / 2), Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)) * 2)
         guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
               let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() else { return false }
         let curveBounds = line == nil ? nil : RasterLine.bounds(points: points)
@@ -3283,7 +3286,9 @@ extension EditableImage {
         if let s = selection {
             localSelection = Selection(x: s.x - Double(left), y: s.y - Double(top), geometry: s.geometry, shape: s.shape)
         }
-        if let line, localPoints.count >= 2 {
+        if let shape, localPoints.count >= 2 {
+            RasterShape.stroke(from: localPoints[0], to: localPoints[1], settings: shape, primary: color, secondary: secondary, width: rect.width, height: rect.height, rgba: &bytes, selection: localSelection)
+        } else if let line, localPoints.count >= 2 {
             RasterLine.stroke(points: localPoints, settings: line, color: color, width: rect.width,
                 height: rect.height, rgba: &bytes, selection: localSelection)
         } else if pencil {

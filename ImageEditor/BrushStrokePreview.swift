@@ -11,9 +11,11 @@ final class BrushStrokePreview {
     private let color: PaintColor
     private let selection: Selection?
     private let pencil: Bool
+    private let shape: ShapeSettings?
+    private let secondary: PaintColor
     private let line: LineSettings?
 
-    init(width: Int, height: Int, settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false, line: LineSettings? = nil) {
+    init(width: Int, height: Int, settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false, line: LineSettings? = nil, shape: ShapeSettings? = nil, secondary: PaintColor = PaintColor(red: 1, green: 1, blue: 1)) {
         self.width = width
         self.height = height
         self.settings = settings
@@ -21,6 +23,8 @@ final class BrushStrokePreview {
         self.selection = selection
         self.pencil = pencil
         self.line = line
+        self.shape = shape
+        self.secondary = secondary
     }
 
     /// Adds one segment, retaining earlier coverage so overlapping samples do not darken it.
@@ -29,7 +33,7 @@ final class BrushStrokePreview {
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
               let x0 = points.map(\.x).min(), let x1 = points.map(\.x).max(),
               let y0 = points.map(\.y).min(), let y1 = points.map(\.y).max() else { return }
-        let radius = min(line.map { $0.width * 5 } ?? (settings.size / 2), Double(max(width, height)) * 2)
+        let radius = min(shape?.width ?? line.map { $0.width * 5 } ?? (settings.size / 2), Double(max(width, height)) * 2)
         let curveBounds = line == nil ? nil : RasterLine.bounds(points: points)
         let left = Int(max(0, min(Double(width), floor(min(x0, curveBounds?.minX ?? x0) - radius))))
         let right = Int(max(0, min(Double(width), ceil(max(x1, curveBounds?.maxX ?? x1) + radius))))
@@ -54,7 +58,9 @@ final class BrushStrokePreview {
                 var bytes = [UInt8](repeating: 0, count: w * h * 4)
                 let local = points.map { CGPoint(x: $0.x - Double(x), y: $0.y - Double(y)) }
                 let localSelection = selection.map { Selection(x: $0.x - Double(x), y: $0.y - Double(y), geometry: $0.geometry, shape: $0.shape) }
-                if let line, local.count >= 2 {
+                if let shape, local.count >= 2 {
+                    RasterShape.stroke(from: local[0], to: local[1], settings: shape, primary: color, secondary: secondary, width: w, height: h, rgba: &bytes, selection: localSelection)
+                } else if let line, local.count >= 2 {
                     RasterLine.stroke(points: local, settings: line, color: color, width: w, height: h,
                         rgba: &bytes, selection: localSelection)
                 } else if pencil {

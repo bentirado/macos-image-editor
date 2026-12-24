@@ -49,10 +49,15 @@ final class ImageCanvasView: NSView {
         didSet {
             if oldValue !== editableImage {
                 oldValue?.commitPendingLine = nil
+                oldValue?.commitPendingShape = nil
+                shapeStart = nil
+                shapeEnd = nil
+                shapeColor = nil
                 linePoints = []
                 lineDrag = nil
                 lineColor = nil
                 brushPreview = nil
+                editableImage?.commitPendingShape = { [weak self] in self?.finishShape(commit: true) }
                 editableImage?.commitPendingLine = { [weak self] in self?.finishLine(commit: true) }
                 clearSelection()
                 dragOperation = nil
@@ -64,6 +69,23 @@ final class ImageCanvasView: NSView {
         }
     }
     var brushSettings = BrushSettings(size: 12, opacity: 1, hardness: 1)
+    var shapeSettings = ShapeSettings() {
+        didSet {
+            if oldValue != shapeSettings, shapeStart != nil {
+                activeShapeSettings = shapeSettings
+                updateShapePreview()
+            }
+        }
+    }
+    private var shapeReady = false
+    private var shapeHandle: ShapeResizeHandle?
+    private var shapeResizeBounds: CGRect?
+    private var shapeStart: CGPoint?
+    private var shapeEnd: CGPoint?
+    private var shapeColor: PaintColor?
+    private var shapeSecondary = PaintColor(red: 1, green: 1, blue: 1)
+    private var shapeSelection: Selection?
+    private var activeShapeSettings = ShapeSettings()
     var lineSettings = LineSettings() {
         didSet {
             if oldValue.curvePointCount != lineSettings.curvePointCount, linePoints.count >= 2 {
@@ -97,6 +119,7 @@ final class ImageCanvasView: NSView {
     var tool: CanvasTool = .selection {
         didSet {
             if oldValue == .line, tool != .line { finishLine(commit: true) }
+            if oldValue == .shape, tool != .shape { finishShape(commit: true) }
             if oldValue != tool, case .create? = dragOperation {
                 dragOperation = nil
                 creationPreview = nil
@@ -230,6 +253,10 @@ final class ImageCanvasView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if shapeStart != nil {
+            if event.keyCode == 53 { finishShape(commit: false); return }
+            if event.keyCode == 36 || event.keyCode == 76 { finishShape(commit: true); return }
+        }
         if !linePoints.isEmpty {
             if event.keyCode == 53 { finishLine(commit: false); return }
             if event.keyCode == 36 || event.keyCode == 76 { finishLine(commit: true); return }
@@ -415,6 +442,17 @@ final class ImageCanvasView: NSView {
                 handle.stroke()
             }
         }
+        if shapeReady, let geometry = displayGeometry, let bounds = shapeBounds {
+            for handle in ShapeResizeHandle.allCases {
+                let p = geometry.canvasPoint(fromImagePoint: handle.point(in: bounds))
+                let box = NSBezierPath(rect: NSRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+                NSColor.white.setFill()
+                box.fill()
+                NSColor.systemBlue.setStroke()
+                box.lineWidth = 1.5
+                box.stroke()
+            }
+        }
         if !lassoPoints.isEmpty, let geometry = displayGeometry {
             NSGraphicsContext.saveGraphicsState()
             let path = NSBezierPath()
@@ -545,6 +583,106 @@ final class ImageCanvasView: NSView {
             .first(where: { visible.contains($0) }) ?? center
     }
     
+    private var shapeBounds: CGRect? {
+        guard let start = shapeStart, let end = shapeEnd else { return nil }
+        return CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                      width: abs(end.x - start.x), height: abs(end.y - start.y))
+    }
+
+    private func shapeHandleAt(_ point: CGPoint) -> ShapeResizeHandle? {
+        guard shapeReady, let bounds = shapeBounds, let geometry = displayGeometry else { return nil }
+        return ShapeResizeHandle.allCases.min {
+            let a = geometry.canvasPoint(fromImagePoint: $0.point(in: bounds))
+            let b = geometry.canvasPoint(fromImagePoint: $1.point(in: bounds))
+            return hypot(a.x - point.x, a.y - point.y) < hypot(b.x - point.x, b.y - point.y)
+        }.flatMap { handle in
+            let p = geometry.canvasPoint(fromImagePoint: handle.point(in: bounds))
+            return hypot(p.x - point.x, p.y - point.y) <= 10 ? handle : nil
+        }
+    }
+
+    /// Starts a shape after settling any floating pixel edit.
+    private func beginShape(at point: CGPoint, secondary: Bool) {
+        guard let geometry = displayGeometry, let image = editableImage,
+              let start = geometry.unboundedImagePoint(fromCanvasPoint: point) else { return }
+        if shapeReady {
+            if let handle = shapeHandleAt(point), let bounds = shapeBounds {
+                shapeHandle = handle
+                shapeResizeBounds = bounds
+                return
+            }
+            finishShape(commit: true)
+        }
+        if image.floatingPixelMove != nil, !image.commitFloatingPixelMove() { return }
+        if image.floatingPixelPaste != nil, !image.commitFloatingPixelPaste() { return }
+        image.hasPendingShape = true
+        shapeStart = start
+        shapeEnd = start
+        shapeColor = secondary ? secondaryColor : primaryColor
+        shapeSecondary = secondary ? primaryColor : secondaryColor
+        shapeSelection = selectionManager.selection
+        activeShapeSettings = shapeSettings
+    }
+
+    private func dragShape(to point: CGPoint, constrained: Bool) {
+        guard let start = shapeStart,
+              let end = displayGeometry?.unboundedImagePoint(fromCanvasPoint: point) else { return }
+        if let handle = shapeHandle, let bounds = shapeResizeBounds {
+            let resized = ShapeResizeGeometry.resized(bounds: bounds, handle: handle, to: end, constrained: constrained)
+            shapeStart = resized.origin
+            shapeEnd = CGPoint(x: resized.maxX, y: resized.maxY)
+            updateShapePreview()
+            return
+        }
+        var target = end
+        if constrained {
+            let side = min(abs(end.x - start.x), abs(end.y - start.y))
+            target = CGPoint(x: start.x + (end.x < start.x ? -side : side),
+                             y: start.y + (end.y < start.y ? -side : side))
+        }
+        shapeEnd = target
+        updateShapePreview()
+    }
+
+    private func updateShapePreview() {
+        guard let start = shapeStart, let target = shapeEnd, let color = shapeColor, let image = editableImage else { return }
+        brushPreviewID = UUID()
+        brushPreview = BrushStrokePreview(width: image.bitmap.pixelsWide, height: image.bitmap.pixelsHigh,
+            settings: BrushSettings(size: activeShapeSettings.width, opacity: 1, hardness: 1),
+            color: color, selection: shapeSelection, shape: activeShapeSettings, secondary: shapeSecondary)
+        brushPreview?.append([start, target])
+        needsDisplay = true
+    }
+
+    private func endShapeDrag() {
+        shapeHandle = nil
+        shapeResizeBounds = nil
+        if let bounds = shapeBounds, bounds.width > 0, bounds.height > 0 {
+            shapeReady = true
+            needsDisplay = true
+        } else {
+            finishShape(commit: false)
+        }
+    }
+
+    private func finishShape(commit: Bool) {
+        editableImage?.hasPendingShape = false
+        if commit, let start = shapeStart, let end = shapeEnd, let color = shapeColor {
+            _ = editableImage?.paint(points: [start, end],
+                settings: BrushSettings(size: activeShapeSettings.width, opacity: 1, hardness: 1),
+                color: color, selection: shapeSelection, shape: activeShapeSettings, secondary: shapeSecondary)
+        }
+        shapeReady = false
+        shapeHandle = nil
+        shapeResizeBounds = nil
+        shapeStart = nil
+        shapeEnd = nil
+        shapeColor = nil
+        shapeSelection = nil
+        brushPreview = nil
+        needsDisplay = true
+    }
+
     private func updateLinePreview() {
         guard let image = editableImage, linePoints.count >= 2, let color = lineColor else { return }
         let settings = BrushSettings(size: lineSettings.width, opacity: 1, hardness: 1)
@@ -678,6 +816,11 @@ final class ImageCanvasView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if tool == .shape {
+            window?.makeFirstResponder(self)
+            beginShape(at: convert(event.locationInWindow, from: nil), secondary: true)
+            return
+        }
         if tool == .line {
             window?.makeFirstResponder(self)
             beginLine(at: convert(event.locationInWindow, from: nil), secondary: true)
@@ -694,12 +837,14 @@ final class ImageCanvasView: NSView {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if tool == .shape { dragShape(to: convert(event.locationInWindow, from: nil), constrained: event.modifierFlags.contains(.shift)); return }
         if tool == .line { dragLine(to: convert(event.locationInWindow, from: nil)); return }
         guard tool == .paintbrush || tool == .pencil else { super.rightMouseDragged(with: event); return }
         appendBrush(at: convert(event.locationInWindow, from: nil))
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if tool == .shape { dragShape(to: convert(event.locationInWindow, from: nil), constrained: event.modifierFlags.contains(.shift)); endShapeDrag(); return }
         if tool == .line { dragLine(to: convert(event.locationInWindow, from: nil)); lineDrag = nil; lineCreating = false; return }
         guard tool == .paintbrush || tool == .pencil else { super.rightMouseUp(with: event); return }
         appendBrush(at: convert(event.locationInWindow, from: nil))
@@ -729,6 +874,7 @@ final class ImageCanvasView: NSView {
             return
         }
 
+        if tool == .shape { beginShape(at: canvasPoint, secondary: false); return }
         if tool == .line { beginLine(at: canvasPoint); return }
 
         if tool == .fillBucket {
@@ -868,6 +1014,7 @@ final class ImageCanvasView: NSView {
         }
 
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if shapeStart != nil, !shapeReady || shapeHandle != nil { dragShape(to: canvasPoint, constrained: event.modifierFlags.contains(.shift)); return }
         if lineDrag != nil { dragLine(to: canvasPoint); return }
         if strokeColor != nil { appendBrush(at: canvasPoint); return }
         if case let .pan(startPoint, startingOffset) = dragOperation {
@@ -898,6 +1045,7 @@ final class ImageCanvasView: NSView {
     
     override func mouseUp(with event: NSEvent) {
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if shapeStart != nil { dragShape(to: canvasPoint, constrained: event.modifierFlags.contains(.shift)); endShapeDrag(); return }
         if lineDrag != nil { dragLine(to: canvasPoint); lineDrag = nil; lineCreating = false; return }
         if strokeColor != nil { appendBrush(at: canvasPoint); finishBrush(); return }
         if case let .pan(startPoint, startingOffset) = dragOperation {
