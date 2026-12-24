@@ -39,6 +39,33 @@ final class RasterBrushTests: XCTestCase {
         for index in 0..<9 { XCTAssertEqual(samples(at: index % 3, index / 3), before[index]) }
     }
 
+    func testTransparentPaintbrushStrokeClearsPixelsAndUndoRestoresThem() throws {
+        let image = NSImage(size: NSSize(width: 5, height: 3))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 5, pixelsHigh: 3,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bitmapFormat: [.alphaNonpremultiplied], bytesPerRow: 0, bitsPerPixel: 0))
+        for y in 0..<3 {
+            for x in 0..<5 {
+                var samples = [255, 0, 0, 255]
+                samples.withUnsafeMutableBufferPointer { bitmap.setPixel($0.baseAddress!, atX: x, y: y) }
+            }
+        }
+        bitmap.size = image.size
+        image.addRepresentation(bitmap)
+        XCTAssertGreaterThan(bitmap.colorAt(x: 2, y: 1)?.alphaComponent ?? 0, 0.99)
+        XCTAssertGreaterThan(bitmap.colorAt(x: 0, y: 0)?.alphaComponent ?? 0, 0.99)
+        let editable = try XCTUnwrap(EditableImage(document: ImageDocument(
+            image: image, sourceURL: URL(fileURLWithPath: "/tmp/transparent-brush.png"))))
+        XCTAssertGreaterThan(editable.bitmap.colorAt(x: 2, y: 1)?.alphaComponent ?? 0, 0.99)
+        XCTAssertTrue(editable.paint(points: [CGPoint(x: 2.5, y: 1.5)],
+            settings: BrushSettings(size: 1, opacity: 1, hardness: 1),
+            color: PaintColor(red: 1, green: 1, blue: 1, alpha: 0), selection: nil))
+        XCTAssertEqual(editable.bitmap.colorAt(x: 2, y: 1)?.alphaComponent ?? 1, 0, accuracy: 0.01)
+        XCTAssertGreaterThan(editable.bitmap.colorAt(x: 0, y: 0)?.alphaComponent ?? 0, 0.99)
+        XCTAssertTrue(editable.undoPixelMove())
+        XCTAssertGreaterThan(editable.bitmap.colorAt(x: 2, y: 1)?.alphaComponent ?? 0, 0.99)
+    }
+
     private let red = PaintColor(red: 1, green: 0, blue: 0, alpha: 1)
 
     private func pixel(_ bytes: [UInt8], x: Int, y: Int, width: Int) -> [UInt8] {

@@ -116,6 +116,7 @@ final class ImageCanvasView: NSView {
     private var strokeSettings: BrushSettings?
     private var strokeSelection: Selection?
     var onSelectionChange: ((Selection?) -> Void)?
+    var onColorPick: ((PaintColor, Bool) -> Void)?
     var tool: CanvasTool = .selection {
         didSet {
             if oldValue == .line, tool != .line { finishLine(commit: true) }
@@ -758,7 +759,7 @@ final class ImageCanvasView: NSView {
         if editableImage.floatingPixelMove != nil, !editableImage.commitFloatingPixelMove() { return }
         if editableImage.floatingPixelPaste != nil, !editableImage.commitFloatingPixelPaste() { return }
         guard let p = geometry.unboundedImagePoint(fromCanvasPoint: point) else { return }
-        strokeIsEraser = tool == .eraser
+        strokeIsEraser = tool == .eraser || (tool == .paintbrush && (secondary ? secondaryColor : primaryColor).alpha == 0)
         strokeIsPencil = tool == .pencil
         let color = strokeIsEraser ? PaintColor(red: 1, green: 1, blue: 1) : (secondary ? secondaryColor : primaryColor)
         let settings = strokeIsPencil ? BrushSettings(size: 1, opacity: 1, hardness: 1) : brushSettings
@@ -816,6 +817,10 @@ final class ImageCanvasView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if tool == .colorPicker {
+            sampleColor(at: convert(event.locationInWindow, from: nil), secondary: true)
+            return
+        }
         if tool == .shape {
             window?.makeFirstResponder(self)
             beginShape(at: convert(event.locationInWindow, from: nil), secondary: true)
@@ -857,6 +862,10 @@ final class ImageCanvasView: NSView {
         lassoPoints.removeAll(keepingCapacity: true)
         window?.makeFirstResponder(self)
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        if tool == .colorPicker {
+            sampleColor(at: canvasPoint, secondary: false)
+            return
+        }
         if spacebarIsDown, let viewport {
             dragOperation = .pan(startPoint: canvasPoint, startingOffset: viewport.panOffset)
             return
@@ -1004,6 +1013,17 @@ final class ImageCanvasView: NSView {
         } else {
             dragOperation = .create(startPoint: imagePoint)
         }
+    }
+
+    /// Samples the visible layer composite at an in-image point without editing pixels.
+    private func sampleColor(at canvasPoint: CGPoint, secondary: Bool) {
+        guard let imagePoint = displayGeometry?.imagePoint(fromCanvasPoint: canvasPoint),
+              let bitmap = editableImage?.compositedBitmap() else { return }
+        let x = Int(floor(imagePoint.x)), y = Int(floor(imagePoint.y))
+        guard x >= 0, y >= 0, x < bitmap.pixelsWide, y < bitmap.pixelsHigh,
+              let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return }
+        onColorPick?(PaintColor(red: color.redComponent, green: color.greenComponent,
+                                blue: color.blueComponent, alpha: color.alphaComponent), secondary)
     }
     
     override func mouseDragged(with event: NSEvent) {

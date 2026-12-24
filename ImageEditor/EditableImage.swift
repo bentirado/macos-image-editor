@@ -3265,6 +3265,9 @@ extension EditableImage {
     @discardableResult
     func paint(points: [CGPoint], settings: BrushSettings, color: PaintColor, selection: Selection?, pencil: Bool = false,
                line: LineSettings? = nil, shape: ShapeSettings? = nil, secondary: PaintColor = PaintColor(red: 1, green: 1, blue: 1)) -> Bool {
+        if color.alpha == 0, line == nil, shape == nil, !pencil {
+            return erase(points: points, settings: settings, selection: selection)
+        }
         guard floatingPixelMove == nil, floatingPixelPaste == nil, !points.isEmpty,
               settings.size.isFinite, settings.size > 0,
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }

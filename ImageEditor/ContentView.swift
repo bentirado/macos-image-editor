@@ -139,7 +139,10 @@ struct ContentView: View {
                     secondaryColor: secondaryColor,
                     viewport: canvasViewport,
                     selectAllRequest: selectAllRequest,
-                    onSelectionChange: { canvasSelection = $0 }
+                    onSelectionChange: { canvasSelection = $0 },
+                    onColorPick: { color, secondary in
+                        if secondary { secondaryColor = color } else { primaryColor = color }
+                    }
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
@@ -324,6 +327,8 @@ struct ContentView: View {
                 .help("Fill Bucket")
             toolButton("Magic Wand", symbol: "wand.and.stars", tool: .magicWand)
                 .help("Magic Wand")
+            toolButton("Color Picker", symbol: "eyedropper", tool: .colorPicker)
+                .help("Color Picker (I)")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
                 .disabled(editableImage?.supportsPixelMovement != true)
                 .help("Move Selected Pixels (M)")
@@ -366,6 +371,7 @@ struct ContentView: View {
         case .line: "Line"
         case .fillBucket: "Fill Bucket"
         case .magicWand: "Magic Wand"
+        case .colorPicker: "Color Picker"
         case .movePixels: "Move Pixels"
         }
     }
@@ -382,6 +388,7 @@ struct ContentView: View {
         case .line: "line.diagonal"
         case .fillBucket: "drop.fill"
         case .magicWand: "wand.and.stars"
+        case .colorPicker: "eyedropper"
         case .movePixels: "arrow.up.and.down.and.arrow.left.and.right"
         }
     }

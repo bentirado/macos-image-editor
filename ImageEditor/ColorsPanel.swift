@@ -181,8 +181,23 @@ struct ColorsPanel: View {
     }
     private func swatch(_ color: PaintColor, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: color.nsColor))
-                .frame(width: 28, height: 28)
+            ZStack {
+                Canvas { context, size in
+                    let cell: CGFloat = 7
+                    context.fill(Path(CGRect(origin: .zero, size: size)),
+                                 with: .color(Color(nsColor: .lightGray)))
+                    for row in 0..<4 {
+                        for column in 0..<4 where (row + column).isMultiple(of: 2) {
+                            let rect = CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell,
+                                              width: cell, height: cell)
+                            context.fill(Path(rect), with: .color(.white))
+                        }
+                    }
+                }
+                RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: color.nsColor))
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(RoundedRectangle(cornerRadius: 3))
                 .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(selected ? Color.accentColor : .secondary, lineWidth: selected ? 3 : 1))
         }.buttonStyle(.plain).accessibilityLabel(title)
     }

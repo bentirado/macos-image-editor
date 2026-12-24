@@ -13,6 +13,7 @@ enum CanvasTool: Hashable {
     case eraser
     case fillBucket
     case magicWand
+    case colorPicker
     case movePixels
 }
 
@@ -29,6 +30,7 @@ struct ImageCanvas: NSViewRepresentable {
     let viewport: CanvasViewport
     let selectAllRequest: Int
     let onSelectionChange: (Selection?) -> Void
+    let onColorPick: (PaintColor, Bool) -> Void
 
     /// Tracks menu requests independently for each canvas view.
     final class Coordinator {
@@ -58,6 +60,7 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.editableImage = editableImage
         nsView.viewport = viewport
         nsView.onSelectionChange = onSelectionChange
+        nsView.onColorPick = onColorPick
         nsView.applySelectionRestoreIfNeeded()
         nsView.brushSettings = brushSettings
         nsView.shapeSettings = shapeSettings

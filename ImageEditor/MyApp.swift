@@ -241,6 +241,10 @@ private struct CanvasToolCommands: Commands {
             }
             .disabled(canvasTool == nil)
 
+            Button("Color Picker") { canvasTool?.wrappedValue = .colorPicker }
+                .keyboardShortcut("i", modifiers: [])
+                .disabled(canvasTool == nil)
+
             Button("Move Pixels") {
                 canvasTool?.wrappedValue = .movePixels
             }
