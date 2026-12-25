@@ -189,7 +189,7 @@ final class BlankCanvasUITests: XCTestCase {
             app.typeKey("v", modifierFlags: .command)
             let expand = activeSheet(in: app).buttons["Expand Canvas"]
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
-            XCTAssertTrue(activeSheet(in: app).buttons["Keep Canvas Size"].exists)
+                XCTAssertTrue(activeSheet(in: app).buttons["Keep Canvas Size"].exists)
             activeSheet(in: app).buttons["Cancel"].click()
             XCTAssertEqual(canvas.value as? String, previousSelection)
             app.menuBars.menuBarItems["Edit"].click()

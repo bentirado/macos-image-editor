@@ -188,7 +188,7 @@ private struct CanvasToolCommands: Commands {
     var body: some Commands {
         CommandMenu("Tools") {
             Button("Select") {
-                canvasTool?.wrappedValue = .selection
+                cycleSelectionTool()
             }
             .keyboardShortcut("s", modifiers: [])
             .disabled(canvasTool == nil)
@@ -234,6 +234,7 @@ private struct CanvasToolCommands: Commands {
             Button("Fill Bucket") {
                 canvasTool?.wrappedValue = .fillBucket
             }
+            .keyboardShortcut("f", modifiers: [])
             .disabled(canvasTool == nil)
 
             Button("Magic Wand") {
@@ -244,6 +245,9 @@ private struct CanvasToolCommands: Commands {
             Button("Color Picker") { canvasTool?.wrappedValue = .colorPicker }
                 .keyboardShortcut("i", modifiers: [])
                 .disabled(canvasTool == nil)
+            Button("Color Picker (K)") { canvasTool?.wrappedValue = .colorPicker }
+                .keyboardShortcut("k", modifiers: [])
+                .disabled(canvasTool == nil)
 
             Button("Move Pixels") {
                 canvasTool?.wrappedValue = .movePixels
@@ -251,6 +255,16 @@ private struct CanvasToolCommands: Commands {
             .keyboardShortcut("m", modifiers: [])
             .disabled(canvasTool == nil || editableImage?.supportsPixelMovement != true)
         }
+    }
+
+    private func cycleSelectionTool() {
+        guard let canvasTool else { return }
+        let selectionTools: [CanvasTool] = [.selection, .ellipseSelection, .lassoSelection, .magicWand]
+        guard let index = selectionTools.firstIndex(of: canvasTool.wrappedValue) else {
+            canvasTool.wrappedValue = .selection
+            return
+        }
+        canvasTool.wrappedValue = selectionTools[(index + 1) % selectionTools.count]
     }
 }
 
