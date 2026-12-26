@@ -254,6 +254,10 @@ private struct CanvasToolCommands: Commands {
             }
             .keyboardShortcut("m", modifiers: [])
             .disabled(canvasTool == nil || editableImage?.supportsPixelMovement != true)
+
+            Button("Pan") { canvasTool?.wrappedValue = .pan }
+                .keyboardShortcut("h", modifiers: [])
+                .disabled(canvasTool == nil)
         }
     }
 

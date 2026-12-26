@@ -15,6 +15,7 @@ enum CanvasTool: Hashable {
     case magicWand
     case colorPicker
     case movePixels
+    case pan
 }
 
 struct ImageCanvas: NSViewRepresentable {

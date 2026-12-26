@@ -22,8 +22,119 @@ private enum TransparencyCheckerboard {
     }
 }
 
+/// Persistent edge thumb with a scroll-bar accessibility role and direct pointer dragging.
+private final class CanvasPanScroller: NSView {
+    let isVertical: Bool
+    var onPositionChange: ((Double) -> Void)?
+
+    private(set) var position = 0.5
+    private var thumbProportion = 0.5
+    private var dragOffset: CGFloat?
+    private let thumbThickness: CGFloat = 6
+    private let minimumThumbLength: CGFloat = 24
+
+    init(isVertical: Bool, identifier: String) {
+        self.isVertical = isVertical
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityEnabled(true)
+        setAccessibilityRole(.scrollBar)
+        setAccessibilityLabel(isVertical ? "Vertical canvas position" : "Horizontal canvas position")
+        setAccessibilityIdentifier(identifier)
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    override var isFlipped: Bool { false }
+
+    override func accessibilityValue() -> Any? {
+        NSNumber(value: position)
+    }
+
+    func configure(position: Double, thumbProportion: CGFloat) {
+        let updatedPosition = min(1, max(0, position))
+        let valueChanged = self.position != updatedPosition
+        self.position = updatedPosition
+        self.thumbProportion = min(1, max(0.12, thumbProportion))
+        needsDisplay = true
+        if valueChanged {
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let thumb = thumbRect
+        guard !thumb.isEmpty else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        NSColor(calibratedWhite: isDark ? 0.42 : 0.24, alpha: 1).setFill()
+        NSBezierPath(roundedRect: thumb, xRadius: thumbThickness / 2, yRadius: thumbThickness / 2).fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let thumb = thumbRect
+        let pointerPosition = axisPosition(for: point)
+        let thumbStart = axisStart(of: thumb)
+        dragOffset = thumb.contains(point) ? pointerPosition - thumbStart : thumbLength / 2
+        updatePosition(for: point)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragOffset != nil else { return }
+        updatePosition(for: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragOffset != nil {
+            updatePosition(for: convert(event.locationInWindow, from: nil))
+        }
+        dragOffset = nil
+    }
+
+    private var axisLength: CGFloat {
+        isVertical ? bounds.height : bounds.width
+    }
+
+    private var thumbLength: CGFloat {
+        min(axisLength, max(minimumThumbLength, axisLength * thumbProportion))
+    }
+
+    private var thumbRect: NSRect {
+        let travel = max(0, axisLength - thumbLength)
+        let start = CGFloat(position) * travel
+        return isVertical
+            ? NSRect(x: bounds.midX - thumbThickness / 2, y: bounds.maxY - start - thumbLength,
+                     width: thumbThickness, height: thumbLength)
+            : NSRect(x: start, y: bounds.midY - thumbThickness / 2,
+                     width: thumbLength, height: thumbThickness)
+    }
+
+    private func axisPosition(for point: CGPoint) -> CGFloat {
+        isVertical ? bounds.maxY - point.y : point.x
+    }
+
+    private func axisStart(of rect: NSRect) -> CGFloat {
+        isVertical ? bounds.maxY - rect.maxY : rect.minX
+    }
+
+    private func updatePosition(for point: CGPoint) {
+        guard axisLength > thumbLength else { return }
+        let proposedStart = axisPosition(for: point) - (dragOffset ?? thumbLength / 2)
+        let updatedPosition = min(1, max(0, Double(proposedStart / (axisLength - thumbLength))))
+        guard position != updatedPosition else { return }
+        position = updatedPosition
+        needsDisplay = true
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        onPositionChange?(updatedPosition)
+    }
+}
+
 /// Draws the editable image and routes pointer input to selection or floating pixel transforms.
 final class ImageCanvasView: NSView {
+    private lazy var horizontalPanScroller: CanvasPanScroller = makePanScroller(vertical: false, identifier: "horizontal-pan-scroller")
+    private lazy var verticalPanScroller: CanvasPanScroller = makePanScroller(vertical: true, identifier: "vertical-pan-scroller")
     
     var image: NSImage? {
         didSet {
@@ -41,6 +152,7 @@ final class ImageCanvasView: NSView {
     var viewport: CanvasViewport? {
         didSet {
             updateViewportDimensions()
+            updatePanScrollers()
             needsDisplay = true
         }
     }
@@ -119,6 +231,11 @@ final class ImageCanvasView: NSView {
     var onColorPick: ((PaintColor, Bool) -> Void)?
     var tool: CanvasTool = .selection {
         didSet {
+            window?.invalidateCursorRects(for: self)
+            if oldValue != tool, case .pan? = dragOperation {
+                dragOperation = nil
+                restorePanCursor()
+            }
             if oldValue == .line, tool != .line { finishLine(commit: true) }
             if oldValue == .shape, tool != .shape { finishShape(commit: true) }
             if oldValue != tool, case .create? = dragOperation {
@@ -153,6 +270,7 @@ final class ImageCanvasView: NSView {
     /// Unclipped outline shown only while creating a selection.
     private var creationPreview: Selection?
     private var spacebarIsDown = false
+    private var lastMouseCanvasPoint: CGPoint?
     private var lastAppliedSelectionRestoreVersion = 0
     private var floatingPixelMove: PixelMoveSession? {
         editableImage?.floatingPixelMove
@@ -248,12 +366,111 @@ final class ImageCanvasView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    private func makePanScroller(vertical: Bool, identifier: String) -> CanvasPanScroller {
+        let scroller = CanvasPanScroller(isVertical: vertical, identifier: identifier)
+        scroller.onPositionChange = { [weak self] value in
+            self?.panScrollerChanged(isVertical: vertical, position: value)
+        }
+        addSubview(scroller)
+        return scroller
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if case .pan? = dragOperation {
+            addCursorRect(bounds, cursor: .closedHand)
+            return
+        }
+        guard tool == .pan, let geometry = displayGeometry else { return }
+        let displayedImageRect = NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height)
+        let visibleImageRect = displayedImageRect.intersection(bounds)
+        if !visibleImageRect.isNull, !visibleImageRect.isEmpty {
+            addCursorRect(visibleImageRect, cursor: .openHand)
+        }
+    }
+
     override func layout() {
         super.layout()
         updateViewportDimensions()
+        updatePanScrollers()
+    }
+
+    private func updatePanScrollers() {
+        guard let viewport else { return }
+        let displayedWidth = viewport.imageWidth * viewport.zoomScale
+        let displayedHeight = viewport.imageHeight * viewport.zoomScale
+        let horizontalOverflow = displayedWidth > bounds.width + 0.5
+        let verticalOverflow = displayedHeight > bounds.height + 0.5
+        // Keep a generous transparent hit region around the 6pt drawn thumb.
+        let hitRegionThickness: CGFloat = 14
+        horizontalPanScroller.isHidden = !horizontalOverflow
+        verticalPanScroller.isHidden = !verticalOverflow
+        horizontalPanScroller.frame = NSRect(x: 0, y: 0, width: bounds.width - (verticalOverflow ? hitRegionThickness : 0), height: hitRegionThickness)
+        verticalPanScroller.frame = NSRect(x: bounds.width - hitRegionThickness, y: 0, width: hitRegionThickness, height: bounds.height - (horizontalOverflow ? hitRegionThickness : 0))
+        if horizontalOverflow {
+            horizontalPanScroller.configure(
+                position: min(1, max(0, 0.5 + Double(viewport.panOffset.x) / max(1, (displayedWidth - bounds.width) / 2) / 2)),
+                thumbProportion: visibleScrollerProportion(
+                viewportExtent: bounds.width,
+                contentExtent: displayedWidth
+                )
+            )
+        }
+        if verticalOverflow {
+            verticalPanScroller.configure(
+                position: min(1, max(0, 0.5 - Double(viewport.panOffset.y) / max(1, (displayedHeight - bounds.height) / 2) / 2)),
+                thumbProportion: visibleScrollerProportion(
+                viewportExtent: bounds.height,
+                contentExtent: displayedHeight
+                )
+            )
+        }
+    }
+
+    private func visibleScrollerProportion(viewportExtent: CGFloat, contentExtent: CGFloat) -> CGFloat {
+        // At slight overflow, the exact viewport ratio leaves an almost full-track
+        // thumb that is difficult to distinguish and drag. Keep it visually compact.
+        min(0.7, max(0.12, viewportExtent / contentExtent))
+    }
+
+    private func panScrollerChanged(isVertical: Bool, position: Double) {
+        guard let viewport else { return }
+        let displayedWidth = viewport.imageWidth * viewport.zoomScale
+        let displayedHeight = viewport.imageHeight * viewport.zoomScale
+        let x = isVertical ? Double(viewport.panOffset.x) : (position - 0.5) * max(0, displayedWidth - bounds.width)
+        let y = isVertical ? (0.5 - position) * max(0, displayedHeight - bounds.height) : Double(viewport.panOffset.y)
+        viewport.setPanOffset(CGPoint(x: x, y: y))
+        updatePanScrollers()
+        needsDisplay = true
+    }
+
+    private func beginPan(at point: CGPoint, startingOffset: CGPoint) {
+        dragOperation = .pan(startPoint: point, startingOffset: startingOffset)
+        NSCursor.closedHand.set()
+    }
+
+    private func restorePanCursor() {
+        window?.invalidateCursorRects(for: self)
+        guard let point = lastMouseCanvasPoint,
+              tool == .pan,
+              let geometry = displayGeometry else {
+            NSCursor.arrow.set()
+            return
+        }
+        let displayedImageRect = NSRect(x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height)
+        if displayedImageRect.intersection(bounds).contains(point) {
+            NSCursor.openHand.set()
+        } else {
+            NSCursor.arrow.set()
+        }
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, case .pan? = dragOperation {
+            dragOperation = nil
+            restorePanCursor()
+            return
+        }
         if shapeStart != nil {
             if event.keyCode == 53 { finishShape(commit: false); return }
             if event.keyCode == 36 || event.keyCode == 76 { finishShape(commit: true); return }
@@ -325,6 +542,7 @@ final class ImageCanvasView: NSView {
     }
     
     override func draw(_ dirtyRect: NSRect) {
+        updatePanScrollers()
         let signpostID = OSSignpostID(log: canvasPerformanceLog)
         os_signpost(.begin, log: canvasPerformanceLog, name: "Canvas Draw", signpostID: signpostID)
         defer {
@@ -862,12 +1080,17 @@ final class ImageCanvasView: NSView {
         lassoPoints.removeAll(keepingCapacity: true)
         window?.makeFirstResponder(self)
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        lastMouseCanvasPoint = canvasPoint
         if tool == .colorPicker {
             sampleColor(at: canvasPoint, secondary: false)
             return
         }
         if spacebarIsDown, let viewport {
-            dragOperation = .pan(startPoint: canvasPoint, startingOffset: viewport.panOffset)
+            beginPan(at: canvasPoint, startingOffset: viewport.panOffset)
+            return
+        }
+        if tool == .pan, let viewport {
+            beginPan(at: canvasPoint, startingOffset: viewport.panOffset)
             return
         }
 
@@ -1015,6 +1238,44 @@ final class ImageCanvasView: NSView {
         }
     }
 
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, let viewport else { super.otherMouseDown(with: event); return }
+        window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        lastMouseCanvasPoint = point
+        beginPan(at: point, startingOffset: viewport.panOffset)
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard event.buttonNumber == 2, case let .pan(start, offset) = dragOperation else {
+            super.otherMouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        lastMouseCanvasPoint = point
+        viewport?.setPanOffset(CGPoint(x: offset.x + point.x - start.x, y: offset.y + point.y - start.y))
+        needsDisplay = true
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2, case .pan? = dragOperation {
+            lastMouseCanvasPoint = convert(event.locationInWindow, from: nil)
+            dragOperation = nil
+            restorePanCursor()
+            return
+        }
+        super.otherMouseUp(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.hasPreciseScrollingDeltas else { super.scrollWheel(with: event); return }
+        viewport?.pan(by: CanvasViewport.panDelta(
+            forScrollingDeltaX: event.scrollingDeltaX,
+            scrollingDeltaY: event.scrollingDeltaY
+        ))
+        needsDisplay = true
+    }
+
     /// Samples the visible layer composite at an in-image point without editing pixels.
     private func sampleColor(at canvasPoint: CGPoint, secondary: Bool) {
         guard let imagePoint = displayGeometry?.imagePoint(fromCanvasPoint: canvasPoint),
@@ -1034,6 +1295,7 @@ final class ImageCanvasView: NSView {
         }
 
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        lastMouseCanvasPoint = canvasPoint
         if shapeStart != nil, !shapeReady || shapeHandle != nil { dragShape(to: canvasPoint, constrained: event.modifierFlags.contains(.shift)); return }
         if lineDrag != nil { dragLine(to: canvasPoint); return }
         if strokeColor != nil { appendBrush(at: canvasPoint); return }
@@ -1065,6 +1327,7 @@ final class ImageCanvasView: NSView {
     
     override func mouseUp(with event: NSEvent) {
         let canvasPoint = convert(event.locationInWindow, from: nil)
+        lastMouseCanvasPoint = canvasPoint
         if shapeStart != nil { dragShape(to: canvasPoint, constrained: event.modifierFlags.contains(.shift)); endShapeDrag(); return }
         if lineDrag != nil { dragLine(to: canvasPoint); lineDrag = nil; lineCreating = false; return }
         if strokeColor != nil { appendBrush(at: canvasPoint); finishBrush(); return }
@@ -1076,6 +1339,7 @@ final class ImageCanvasView: NSView {
                 )
             )
             dragOperation = nil
+            restorePanCursor()
             needsDisplay = true
             return
         }

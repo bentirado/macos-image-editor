@@ -119,6 +119,12 @@ final class CanvasViewport {
         )
     }
 
+    /// Converts AppKit precise trackpad deltas to canvas-space pan movement.
+    /// Horizontal deltas retain their direction; AppKit's vertical delta is inverted.
+    static func panDelta(forScrollingDeltaX deltaX: CGFloat, scrollingDeltaY deltaY: CGFloat) -> CGPoint {
+        CGPoint(x: deltaX, y: -deltaY)
+    }
+
     /// Sets a canvas-space pan offset, constrained so the image cannot be lost entirely.
     func setPanOffset(_ offset: CGPoint) {
         guard offset.x.isFinite, offset.y.isFinite else {

@@ -44,6 +44,136 @@ final class EyedropperToolUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["active-tool-name"].value as? String, "Color Picker")
     }
 
+    func testHShortcutSelectsPanTool() {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        let pan = app.buttons["Pan"]
+        XCTAssertTrue(pan.waitForExistence(timeout: 8))
+        app.typeKey("h", modifierFlags: [])
+        XCTAssertEqual(pan.value as? String, "Selected")
+        XCTAssertEqual(app.staticTexts["active-tool-name"].value as? String, "Pan")
+    }
+
+    func testPanScrollbarsAppearWhenZoomedAndHideAtFit() {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        let zoomIn = app.buttons["Zoom In"]
+        let fit = app.buttons["Fit"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        for _ in 0..<4 { zoomIn.click() }
+
+        let horizontal = app.scrollBars["horizontal-pan-scroller"]
+        let vertical = app.scrollBars["vertical-pan-scroller"]
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 5))
+        XCTAssertTrue(vertical.waitForExistence(timeout: 5))
+
+        fit.click()
+        XCTAssertTrue(horizontal.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(vertical.waitForNonExistence(timeout: 5))
+    }
+
+    func testPanScrollbarsAreVisibleAfterThreeZoomInClicks() {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        let zoomIn = app.buttons["Zoom In"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        for _ in 0..<3 { zoomIn.click() }
+
+        let horizontal = app.scrollBars["horizontal-pan-scroller"]
+        let vertical = app.scrollBars["vertical-pan-scroller"]
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 5))
+        XCTAssertTrue(vertical.waitForExistence(timeout: 5))
+        XCTAssertTrue(horizontal.isHittable, "The horizontal pan affordance should be visible and interactive.")
+        XCTAssertTrue(vertical.isHittable, "The vertical pan affordance should be visible and interactive.")
+    }
+
+    func testDraggingPanScrollbarThumbChangesItsPosition() throws {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        let zoomIn = app.buttons["Zoom In"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        for _ in 0..<5 { zoomIn.click() }
+
+        let horizontal = app.scrollBars["horizontal-pan-scroller"]
+        let vertical = app.scrollBars["vertical-pan-scroller"]
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 5))
+        XCTAssertTrue(vertical.waitForExistence(timeout: 5))
+        XCTAssertTrue(horizontal.isHittable)
+        XCTAssertTrue(vertical.isHittable)
+        let originalHorizontal = String(describing: try XCTUnwrap(
+            horizontal.value,
+            "The visible horizontal scroller should expose its current position."
+        ))
+        let originalVertical = String(describing: try XCTUnwrap(
+            vertical.value,
+            "The visible vertical scroller should expose its current position."
+        ))
+
+        horizontal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: horizontal.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+        vertical.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: vertical.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+
+        XCTAssertNotEqual(String(describing: horizontal.value), originalHorizontal)
+        XCTAssertNotEqual(String(describing: vertical.value), originalVertical)
+    }
+
+    func testPanScrollbarsRemainAvailableAtMaximumZoom() {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        let zoomIn = app.buttons["Zoom In"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        for _ in 0..<30 {
+            guard zoomIn.isEnabled else { break }
+            zoomIn.click()
+        }
+
+        let horizontal = app.scrollBars["horizontal-pan-scroller"]
+        let vertical = app.scrollBars["vertical-pan-scroller"]
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 5))
+        XCTAssertTrue(vertical.waitForExistence(timeout: 5))
+        XCTAssertTrue(horizontal.isHittable)
+        XCTAssertTrue(vertical.isHittable)
+    }
+
+    func testHorizontalTrackpadScrollMovesViewportInScrollDirection() throws {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        let zoomIn = app.buttons["Zoom In"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        for _ in 0..<5 { zoomIn.click() }
+
+        let canvas = app.groups["image-canvas"]
+        let horizontal = app.scrollBars["horizontal-pan-scroller"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 5))
+        let initialValue = try XCTUnwrap(horizontal.value as? NSNumber).doubleValue
+
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .scroll(byDeltaX: 80, deltaY: 0)
+
+        let updatedValue = try XCTUnwrap(horizontal.value as? NSNumber).doubleValue
+        XCTAssertGreaterThan(updatedValue, initialValue)
+    }
+
     /// The shape/color controls expose the transparent swatch without making it indistinguishable from the panel.
     func testTransparentPrimarySwatchShowsOpaqueCheckerboard() {
         let app = XCUIApplication()

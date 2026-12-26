@@ -329,6 +329,8 @@ struct ContentView: View {
                 .help("Magic Wand")
             toolButton("Color Picker", symbol: "eyedropper", tool: .colorPicker)
                 .help("Color Picker (I)")
+            toolButton("Pan", symbol: "hand.draw", tool: .pan)
+                .help("Pan (H)")
             toolButton("Move Pixels", symbol: "arrow.up.and.down.and.arrow.left.and.right", tool: .movePixels)
                 .disabled(editableImage?.supportsPixelMovement != true)
                 .help("Move Selected Pixels (M)")
@@ -373,6 +375,7 @@ struct ContentView: View {
         case .magicWand: "Magic Wand"
         case .colorPicker: "Color Picker"
         case .movePixels: "Move Pixels"
+        case .pan: "Pan"
         }
     }
 
@@ -390,6 +393,7 @@ struct ContentView: View {
         case .magicWand: "wand.and.stars"
         case .colorPicker: "eyedropper"
         case .movePixels: "arrow.up.and.down.and.arrow.left.and.right"
+        case .pan: "hand.draw"
         }
     }
 

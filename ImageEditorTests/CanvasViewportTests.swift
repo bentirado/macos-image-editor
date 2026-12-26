@@ -68,6 +68,14 @@ final class CanvasViewportTests: XCTestCase {
         XCTAssertEqual(convertedImagePoint.y, imagePoint.y, accuracy: 0.0001)
     }
 
+    /// Trackpad X delta pans right while AppKit's vertical scroll direction is inverted.
+    func testPanDeltaPreservesHorizontalTrackpadDirectionAndInvertsVertical() {
+        let delta = CanvasViewport.panDelta(forScrollingDeltaX: 18, scrollingDeltaY: 27)
+
+        XCTAssertEqual(delta.x, 18, accuracy: 0.0001)
+        XCTAssertEqual(delta.y, -27, accuracy: 0.0001)
+    }
+
     private func makeViewport() -> CanvasViewport {
         CanvasViewport(
             canvasWidth: 400,
