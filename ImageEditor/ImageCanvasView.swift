@@ -22,6 +22,72 @@ private enum TransparencyCheckerboard {
     }
 }
 
+/// Multiline text editor embedded at its canvas insertion point.
+private final class CanvasTextEditor: NSTextView {
+    var onCancel: (() -> Void)?
+    private var editableTextBounds = CGRect(x: 0, y: 0, width: 100, height: 36)
+    private var caretTimer: Timer?
+    private var caretIsVisible = true
+
+    override var isFlipped: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let becameFirstResponder = super.becomeFirstResponder()
+        if becameFirstResponder {
+            caretIsVisible = true
+            caretTimer?.invalidate()
+            caretTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.caretIsVisible.toggle()
+                self.needsDisplay = true
+            }
+            needsDisplay = true
+        }
+        return becameFirstResponder
+    }
+
+    override func resignFirstResponder() -> Bool {
+        caretTimer?.invalidate()
+        caretTimer = nil
+        caretIsVisible = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard caretIsVisible, window?.firstResponder === self else { return }
+        let screenRect = firstRect(forCharacterRange: selectedRange(), actualRange: nil)
+        guard screenRect.width >= 0, screenRect.height > 0,
+              screenRect.origin.x.isFinite, screenRect.origin.y.isFinite,
+              let window else { return }
+        let windowRect = window.convertFromScreen(screenRect)
+        let caretRect = convert(windowRect, from: nil)
+        NSColor.white.setFill()
+        caretRect.insetBy(dx: -1, dy: 0).fill()
+        insertionPointColor.setFill()
+        NSRect(x: caretRect.minX, y: caretRect.minY, width: max(1.5, caretRect.width), height: caretRect.height).fill()
+    }
+
+    func updateEditableTextBounds(_ size: CGSize) {
+        editableTextBounds = CGRect(x: 0, y: 0, width: max(80, size.width + 12), height: max(36, size.height + 8))
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        guard editableTextBounds.contains(localPoint) else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            onCancel?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
 /// Persistent edge thumb with a scroll-bar accessibility role and direct pointer dragging.
 private final class CanvasPanScroller: NSView {
     let isVertical: Bool
@@ -132,7 +198,7 @@ private final class CanvasPanScroller: NSView {
 }
 
 /// Draws the editable image and routes pointer input to selection or floating pixel transforms.
-final class ImageCanvasView: NSView {
+final class ImageCanvasView: NSView, NSTextViewDelegate {
     private lazy var horizontalPanScroller: CanvasPanScroller = makePanScroller(vertical: false, identifier: "horizontal-pan-scroller")
     private lazy var verticalPanScroller: CanvasPanScroller = makePanScroller(vertical: true, identifier: "vertical-pan-scroller")
     
@@ -162,6 +228,12 @@ final class ImageCanvasView: NSView {
             if oldValue !== editableImage {
                 oldValue?.commitPendingLine = nil
                 oldValue?.commitPendingShape = nil
+                oldValue?.commitPendingText = nil
+                oldValue?.hasPendingText = false
+                textEditor?.removeFromSuperview()
+                textEditor = nil
+                textOrigin = nil
+                textSelection = nil
                 shapeStart = nil
                 shapeEnd = nil
                 shapeColor = nil
@@ -171,6 +243,7 @@ final class ImageCanvasView: NSView {
                 brushPreview = nil
                 editableImage?.commitPendingShape = { [weak self] in self?.finishShape(commit: true) }
                 editableImage?.commitPendingLine = { [weak self] in self?.finishLine(commit: true) }
+                editableImage?.commitPendingText = { [weak self] in self?.finishText(commit: true) }
                 clearSelection()
                 dragOperation = nil
                 creationPreview = nil
@@ -212,12 +285,17 @@ final class ImageCanvasView: NSView {
             if oldValue != lineSettings, !linePoints.isEmpty { updateLinePreview() }
         }
     }
+    var textSettings = TextSettings() {
+        didSet { updateTextEditorStyle() }
+    }
     private var linePoints: [CGPoint] = []
     private var lineDrag: Int?
     private var lineCreating = false
     private var lineColor: PaintColor?
     private var lineSelection: Selection?
-    var primaryColor = PaintColor(red: 0, green: 0, blue: 0)
+    var primaryColor = PaintColor(red: 0, green: 0, blue: 0) {
+        didSet { updateTextEditorStyle() }
+    }
     var secondaryColor = PaintColor(red: 1, green: 1, blue: 1)
     private var brushPoints: [CGPoint] = []
     private var brushPreview: BrushStrokePreview?
@@ -227,6 +305,9 @@ final class ImageCanvasView: NSView {
     private var strokeColor: PaintColor?
     private var strokeSettings: BrushSettings?
     private var strokeSelection: Selection?
+    private var textEditor: CanvasTextEditor?
+    private var textOrigin: CGPoint?
+    private var textSelection: Selection?
     var onSelectionChange: ((Selection?) -> Void)?
     var onColorPick: ((PaintColor, Bool) -> Void)?
     var tool: CanvasTool = .selection {
@@ -238,6 +319,7 @@ final class ImageCanvasView: NSView {
             }
             if oldValue == .line, tool != .line { finishLine(commit: true) }
             if oldValue == .shape, tool != .shape { finishShape(commit: true) }
+            if oldValue == .text, tool != .text { finishText(commit: true) }
             if oldValue != tool, case .create? = dragOperation {
                 dragOperation = nil
                 creationPreview = nil
@@ -650,6 +732,7 @@ final class ImageCanvasView: NSView {
                 from: .zero, operation: .sourceOver, fraction: 1)
             NSGraphicsContext.restoreGraphicsState()
         }
+        drawLiveTextPreview()
         if let geometry = displayGeometry, linePoints.count >= 2 {
             for point in linePoints {
                 let position = geometry.canvasPoint(fromImagePoint: point)
@@ -772,6 +855,43 @@ final class ImageCanvasView: NSView {
             NSColor.controlAccentColor.setStroke()
             circle.stroke()
         }
+    }
+
+    /// Draws the typed draft directly on the canvas using the same rasterizer as commit.
+    private func drawLiveTextPreview() {
+        guard let editor = textEditor, !editor.string.isEmpty,
+              let origin = textOrigin,
+              let editableImage, let geometry = displayGeometry else { return }
+        let text = editor.string
+        let measured = RasterText.size(text: text, fontName: textSettings.fontName, fontSize: textSettings.fontSize)
+        let left = Int(max(0, min(Double(editableImage.bitmap.pixelsWide), floor(origin.x))))
+        let top = Int(max(0, min(Double(editableImage.bitmap.pixelsHigh), floor(origin.y))))
+        let right = Int(max(0, min(Double(editableImage.bitmap.pixelsWide), ceil(origin.x + measured.width))))
+        let bottom = Int(max(0, min(Double(editableImage.bitmap.pixelsHigh), ceil(origin.y + measured.height))))
+        guard right > left, bottom > top else { return }
+        let width = right - left
+        let height = bottom - top
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let localSelection = textSelection.map {
+            Selection(x: $0.x - Double(left), y: $0.y - Double(top),
+                      geometry: $0.geometry, shape: $0.shape)
+        }
+        RasterText.draw(text: text, fontName: textSettings.fontName, fontSize: textSettings.fontSize,
+                        origin: CGPoint(x: origin.x - Double(left), y: origin.y - Double(top)),
+                        color: primaryColor, width: width, height: height, rgba: &rgba, selection: localSelection)
+        let data = Data(rgba) as CFData
+        guard let provider = CGDataProvider(data: data),
+              let cgImage = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                    bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                                             CGBitmapInfo.byteOrder32Big.rawValue),
+                                    provider: provider, decode: nil, shouldInterpolate: true,
+                                    intent: .defaultIntent) else { return }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: width, height: height))
+        let topLeft = geometry.canvasPoint(fromImagePoint: CGPoint(x: left, y: top))
+        image.draw(in: NSRect(x: topLeft.x, y: topLeft.y - CGFloat(height) * geometry.scale,
+                              width: CGFloat(width) * geometry.scale, height: CGFloat(height) * geometry.scale),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     private func rotatedCanvasPoint(_ point: CGPoint, angle: Double, center: CGPoint) -> CGPoint {
@@ -1021,6 +1141,107 @@ final class ImageCanvasView: NSView {
         needsDisplay = true
     }
 
+    private func beginText(at imagePoint: CGPoint) {
+        guard let editableImage, let geometry = displayGeometry else { return }
+        if textEditor != nil { finishText(commit: true) }
+
+        let editor = CanvasTextEditor(frame: .zero)
+        editor.setAccessibilityIdentifier("canvas-text-editor")
+        editor.setAccessibilityLabel("Canvas text editor")
+        editor.isEditable = true
+        editor.isSelectable = true
+        editor.isRichText = false
+        editor.drawsBackground = false
+        editor.backgroundColor = .clear
+        editor.textContainerInset = .zero
+        editor.isHorizontallyResizable = false
+        editor.isVerticallyResizable = true
+        editor.minSize = .zero
+        editor.maxSize = NSSize(width: max(1, bounds.width * 2), height: .greatestFiniteMagnitude)
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.containerSize = NSSize(width: max(1, bounds.width), height: .greatestFiniteMagnitude)
+        editor.delegate = self
+        editor.onCancel = { [weak self] in self?.finishText(commit: false) }
+        textOrigin = imagePoint
+        textSelection = selectionManager.selection
+        textEditor = editor
+        editableImage.hasPendingText = true
+        editableImage.commitPendingText = { [weak self] in self?.finishText(commit: true) }
+        addSubview(editor)
+        positionTextEditor(using: geometry)
+        updateTextEditorStyle()
+        if window?.makeFirstResponder(editor) == true {
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            editor.updateInsertionPointStateAndRestartTimer(true)
+            editor.needsDisplay = true
+        }
+    }
+
+    private func updateTextEditorStyle() {
+        guard let editor = textEditor else { return }
+        let fontSize = CGFloat(textSettings.fontSize * (displayGeometry?.scale ?? 1))
+        let font = NSFont(name: textSettings.fontName, size: max(1, fontSize)) ?? NSFont.systemFont(ofSize: max(1, fontSize))
+        editor.font = font
+        editor.textColor = .clear
+        editor.insertionPointColor = primaryColor.nsColor
+        editor.typingAttributes = [.font: font, .foregroundColor: NSColor.clear]
+        if let storage = editor.textStorage, storage.length > 0 {
+            storage.addAttributes([.font: font, .foregroundColor: NSColor.clear],
+                                  range: NSRange(location: 0, length: storage.length))
+        }
+        updateTextEditorHitRegion(using: displayGeometry)
+        needsDisplay = true
+    }
+
+    private func positionTextEditor(using geometry: ImageDisplayGeometry) {
+        guard let editor = textEditor, let textOrigin else { return }
+        let anchor = geometry.canvasPoint(fromImagePoint: textOrigin)
+        let width = max(1, bounds.maxX - anchor.x)
+        let height = max(1, bounds.height)
+        editor.frame = NSRect(x: anchor.x, y: anchor.y - height, width: width, height: height)
+        editor.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        updateTextEditorHitRegion(using: geometry)
+    }
+
+    private func updateTextEditorHitRegion(using geometry: ImageDisplayGeometry?) {
+        guard let editor = textEditor, let geometry else { return }
+        let measured = RasterText.size(text: editor.string, fontName: textSettings.fontName,
+                                       fontSize: textSettings.fontSize)
+        editor.updateEditableTextBounds(CGSize(width: measured.width * geometry.scale,
+                                               height: measured.height * geometry.scale))
+    }
+
+    func textDidChange(_ notification: Notification) {
+        updateTextEditorHitRegion(using: displayGeometry)
+        needsDisplay = true
+    }
+
+    private func finishText(commit: Bool) {
+        guard let editor = textEditor else {
+            editableImage?.hasPendingText = false
+            editableImage?.commitPendingText = nil
+            return
+        }
+        let text = editor.string
+        let origin = textOrigin
+        let selection = textSelection
+        textEditor = nil
+        textOrigin = nil
+        textSelection = nil
+        editor.delegate = nil
+        editor.onCancel = nil
+        editor.removeFromSuperview()
+        editableImage?.hasPendingText = false
+        editableImage?.commitPendingText = nil
+        if commit, let origin {
+            _ = editableImage?.applyText(text, fontName: textSettings.fontName,
+                                         fontSize: textSettings.fontSize, origin: origin,
+                                         color: primaryColor, selection: selection)
+        }
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+    }
+
     /// Applies a fill after committing any floating edit.
     private func applyFill(at canvasPoint: CGPoint, color: PaintColor) {
         guard let point = displayGeometry?.imagePoint(fromCanvasPoint: canvasPoint), let editableImage else { return }
@@ -1075,6 +1296,10 @@ final class ImageCanvasView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if textEditor != nil {
+            finishText(commit: true)
+            return
+        }
         dragOperation = nil
         creationPreview = nil
         lassoPoints.removeAll(keepingCapacity: true)
@@ -1098,6 +1323,12 @@ final class ImageCanvasView: NSView {
             dragOperation = nil
             creationPreview = nil
             lassoPoints.removeAll(keepingCapacity: true)
+            return
+        }
+
+        if tool == .text {
+            guard let imagePoint = geometry.imagePoint(fromCanvasPoint: canvasPoint) else { return }
+            beginText(at: imagePoint)
             return
         }
 

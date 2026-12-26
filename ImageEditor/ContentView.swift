@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var brushSettings = BrushSettings(size: 12, opacity: 1, hardness: 1)
     @State private var shapeSettings = ShapeSettings()
     @State private var lineSettings = LineSettings()
+    @State private var textSettings = TextSettings()
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
     @State private var selectAllRequest = 0
@@ -119,6 +120,9 @@ struct ContentView: View {
                 if canvasTool == .line {
                     LineToolbar(settings: $lineSettings)
                 }
+                if canvasTool == .text {
+                    TextToolbar(settings: $textSettings, primaryColor: primaryColor)
+                }
             }
             .font(.caption)
             .padding(.leading, 14)
@@ -135,6 +139,7 @@ struct ContentView: View {
                     brushSettings: brushSettings,
                     shapeSettings: shapeSettings,
                     lineSettings: lineSettings,
+                    textSettings: textSettings,
                     primaryColor: primaryColor,
                     secondaryColor: secondaryColor,
                     viewport: canvasViewport,
@@ -321,6 +326,8 @@ struct ContentView: View {
                 .help("Shape (O)")
             toolButton("Line", symbol: "line.diagonal", tool: .line)
                 .help("Line (L). Drag the center handle to curve, Return to apply, Escape to cancel.")
+            toolButton("Text", symbol: "textformat", tool: .text)
+                .help("Text (T). Click to type; click elsewhere to commit; Escape to cancel.")
             toolButton("Eraser", symbol: "eraser", tool: .eraser)
                 .help("Eraser (E)")
             toolButton("Fill Bucket", symbol: "drop.fill", tool: .fillBucket)
@@ -371,6 +378,7 @@ struct ContentView: View {
         case .pencil: "Pencil"
         case .shape: "Shape"
         case .line: "Line"
+        case .text: "Text"
         case .fillBucket: "Fill Bucket"
         case .magicWand: "Magic Wand"
         case .colorPicker: "Color Picker"
@@ -389,6 +397,7 @@ struct ContentView: View {
         case .pencil: "pencil"
         case .shape: "square.on.circle"
         case .line: "line.diagonal"
+        case .text: "textformat"
         case .fillBucket: "drop.fill"
         case .magicWand: "wand.and.stars"
         case .colorPicker: "eyedropper"
@@ -776,5 +785,45 @@ struct ContentView: View {
                 saveOutcome: saveOutcome
             )
         }
+    }
+}
+
+/// Controls font family and image-pixel size for new canvas text.
+private struct TextToolbar: View {
+    @Binding var settings: TextSettings
+    let primaryColor: PaintColor
+
+    private let fontNames = ["Helvetica", "Arial", "Times New Roman", "Georgia", "Courier New"]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Picker("Font", selection: $settings.fontName) {
+                ForEach(fontNames, id: \.self) { name in Text(name).tag(name) }
+            }
+            .labelsHidden()
+            .accessibilityLabel("Text Font")
+            .accessibilityIdentifier("text-font-picker")
+            .frame(width: 150)
+
+            Text("Size")
+                .foregroundStyle(.secondary)
+            Stepper(value: $settings.fontSize, in: 1...512, step: 1) {
+                Text("\(Int(settings.fontSize.rounded())) px")
+                    .monospacedDigit()
+                    .frame(width: 58, alignment: .leading)
+            }
+            .accessibilityLabel("Text Size")
+            .accessibilityIdentifier("text-font-size")
+
+            Text("Color")
+                .foregroundStyle(.secondary)
+            RoundedRectangle(cornerRadius: 3)
+                .fill(Color(nsColor: primaryColor.nsColor))
+                .frame(width: 18, height: 18)
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary.opacity(0.6), lineWidth: 1))
+                .accessibilityLabel("Primary text color")
+                .help("Text uses the current primary color from Colors.")
+        }
+        .buttonStyle(.borderless)
     }
 }

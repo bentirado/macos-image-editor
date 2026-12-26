@@ -16,6 +16,13 @@ enum CanvasTool: Hashable {
     case colorPicker
     case movePixels
     case pan
+    case text
+}
+
+/// Font settings applied to new text placed on the canvas.
+struct TextSettings: Equatable {
+    var fontName = "Helvetica"
+    var fontSize = 24.0
 }
 
 struct ImageCanvas: NSViewRepresentable {
@@ -26,6 +33,7 @@ struct ImageCanvas: NSViewRepresentable {
     let brushSettings: BrushSettings
     let shapeSettings: ShapeSettings
     let lineSettings: LineSettings
+    let textSettings: TextSettings
     let primaryColor: PaintColor
     let secondaryColor: PaintColor
     let viewport: CanvasViewport
@@ -66,6 +74,7 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.brushSettings = brushSettings
         nsView.shapeSettings = shapeSettings
         nsView.lineSettings = lineSettings
+        nsView.textSettings = textSettings
         nsView.primaryColor = primaryColor
         nsView.secondaryColor = secondaryColor
         nsView.tool = tool

@@ -105,11 +105,14 @@ final class EditableImage {
     @ObservationIgnored var commitPendingShape: (() -> Void)?
     var hasPendingLine = false
     @ObservationIgnored var commitPendingLine: (() -> Void)?
+    var hasPendingText = false
+    @ObservationIgnored var commitPendingText: (() -> Void)?
 
     /// Commits the canvas preview before an operation changes the document.
     func finishPendingLine() {
         if hasPendingLine { commitPendingLine?() }
         if hasPendingShape { commitPendingShape?() }
+        if hasPendingText { commitPendingText?() }
     }
 
     private var activeLayer: EditableLayer { layers[activeLayerIndex] }
@@ -190,6 +193,7 @@ final class EditableImage {
     /// Returns the current active layer when a floating edit cannot be committed.
     @discardableResult
     func addLayer(name: String) -> EditableLayer {
+        finishPendingLine()
         guard commitFloatingEditForActiveLayer() else {
             return activeLayer
         }
@@ -309,6 +313,7 @@ final class EditableImage {
     func setActiveLayer(id: UUID) -> Bool {
         guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
         guard index != activeLayerIndex else { return true }
+        finishPendingLine()
         guard commitFloatingEditForActiveLayer() else { return false }
         activeLayerIndex = index
         prepareSelectionRestoreAfterLayerSwitch()
@@ -1007,13 +1012,13 @@ final class EditableImage {
 
     /// Discarding the document also loses pasted pixels that are still a preview.
     var requiresSaveConfirmation: Bool {
-        hasPendingShape || hasPendingLine || hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
+        hasPendingShape || hasPendingLine || hasPendingText || hasUnsavedChanges || layers.contains { $0.state.floatingPixelPaste?.hasSavedDestination == false }
     }
 
     /// Whether the current state supports undo, including canceling a floating preview.
     var canUndoPixelMove: Bool {
         _ = revision
-        if hasPendingShape || hasPendingLine || floatingPixelMove != nil || floatingPixelPaste != nil {
+        if hasPendingShape || hasPendingLine || hasPendingText || floatingPixelMove != nil || floatingPixelPaste != nil {
             return true
         }
         return !documentUndo.isEmpty
@@ -3324,6 +3329,69 @@ extension EditableImage {
         guard changed else { return false }
         guard copyPixelRegion(from: output, toX: left, y: top) else { return false }
         let before = committedStateToken, after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after,
+                                     compressionThresholdInBytes: undoMemoryLimitInBytes)
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    /// Rasterizes and applies one multiline text object to the active layer.
+    /// Text coordinates and font size use top-left-origin image pixels.
+    @discardableResult
+    func applyText(_ text: String, fontName: String, fontSize: Double, origin: CGPoint,
+                   color: PaintColor, selection: Selection?) -> Bool {
+        guard !text.isEmpty, fontSize.isFinite, fontSize > 0,
+              origin.x.isFinite, origin.y.isFinite,
+              floatingPixelMove == nil, floatingPixelPaste == nil else { return false }
+        let measured = RasterText.size(text: text, fontName: fontName, fontSize: fontSize)
+        let left = Int(max(0, min(Double(bitmap.pixelsWide), floor(origin.x))))
+        let top = Int(max(0, min(Double(bitmap.pixelsHigh), floor(origin.y))))
+        let right = Int(max(0, min(Double(bitmap.pixelsWide), ceil(origin.x + measured.width))))
+        let bottom = Int(max(0, min(Double(bitmap.pixelsHigh), ceil(origin.y + measured.height))))
+        guard right > left, bottom > top, ensureAlphaChannel() else { return false }
+        let rect = PixelRectangle(x: left, y: top, width: right - left, height: bottom - top)
+        guard let previous = makePixelRegion(from: bitmap, rectangle: rect),
+              let output = makePixelRegion(from: bitmap, rectangle: rect) else { return false }
+        var rgba = [UInt8](repeating: 0, count: rect.width * rect.height * 4)
+        let localSelection = selection.map {
+            Selection(x: $0.x - Double(left), y: $0.y - Double(top), geometry: $0.geometry, shape: $0.shape)
+        }
+        RasterText.draw(text: text, fontName: fontName, fontSize: fontSize,
+                        origin: CGPoint(x: origin.x - Double(left), y: origin.y - Double(top)),
+                        color: color, width: rect.width, height: rect.height,
+                        rgba: &rgba, selection: localSelection)
+
+        var changed = false
+        for y in 0..<rect.height {
+            for x in 0..<rect.width {
+                let index = (y * rect.width + x) * 4
+                let sourceAlpha = Double(rgba[index + 3]) / 255
+                guard sourceAlpha > 0 else { continue }
+                guard let old = previous.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                let oldAlpha = Double(old.alphaComponent)
+                let resultAlpha = sourceAlpha + oldAlpha * (1 - sourceAlpha)
+                guard resultAlpha > 0 else { continue }
+                let remaining = oldAlpha * (1 - sourceAlpha)
+                let sourceRed = min(1, Double(rgba[index]) / 255 / sourceAlpha)
+                let sourceGreen = min(1, Double(rgba[index + 1]) / 255 / sourceAlpha)
+                let sourceBlue = min(1, Double(rgba[index + 2]) / 255 / sourceAlpha)
+                output.setColor(
+                    NSColor(deviceRed: (sourceRed * sourceAlpha + Double(old.redComponent) * remaining) / resultAlpha,
+                            green: (sourceGreen * sourceAlpha + Double(old.greenComponent) * remaining) / resultAlpha,
+                            blue: (sourceBlue * sourceAlpha + Double(old.blueComponent) * remaining) / resultAlpha,
+                            alpha: resultAlpha),
+                    atX: x, y: y
+                )
+                changed = true
+            }
+        }
+        guard changed, copyPixelRegion(from: output, toX: left, y: top) else { return false }
+        let before = committedStateToken
+        let after = UUID()
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after,
                                      compressionThresholdInBytes: undoMemoryLimitInBytes)
