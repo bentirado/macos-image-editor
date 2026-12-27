@@ -23,6 +23,9 @@ enum CanvasTool: Hashable {
 struct TextSettings: Equatable {
     var fontName = "Helvetica"
     var fontSize = 24.0
+    var isBold = false
+    var isItalic = false
+    var isUnderlined = false
 }
 
 struct ImageCanvas: NSViewRepresentable {

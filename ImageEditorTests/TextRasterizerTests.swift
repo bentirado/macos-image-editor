@@ -46,7 +46,23 @@ final class TextRasterizerTests: XCTestCase {
         XCTAssertGreaterThan(upperAlpha, 0)
     }
 
+    func testBoldItalicAndUnderlineChangeRasterizedText() {
+        let regular = render(text: "Style", fontSize: 30, color: PaintColor(red: 0, green: 0, blue: 0))
+        let bold = render(text: "Style", fontSize: 30, color: PaintColor(red: 0, green: 0, blue: 0), bold: true)
+        let italic = render(text: "Style", fontSize: 30, color: PaintColor(red: 0, green: 0, blue: 0), italic: true)
+        let underlined = render(text: "Style", fontSize: 30, color: PaintColor(red: 0, green: 0, blue: 0), underline: true)
+
+        XCTAssertNotEqual(bold, regular)
+        XCTAssertNotEqual(italic, regular)
+        XCTAssertNotEqual(underlined, regular)
+    }
+
     private func render(text: String, fontSize: Double, color: PaintColor) -> [UInt8] {
+        render(text: text, fontSize: fontSize, color: color, bold: false, italic: false, underline: false)
+    }
+
+    private func render(text: String, fontSize: Double, color: PaintColor,
+                        bold: Bool = false, italic: Bool = false, underline: Bool = false) -> [UInt8] {
         var rgba = [UInt8](repeating: 0, count: 160 * 80 * 4)
         RasterText.draw(
             text: text,
@@ -57,7 +73,10 @@ final class TextRasterizerTests: XCTestCase {
             width: 160,
             height: 80,
             rgba: &rgba,
-            selection: nil
+            selection: nil,
+            bold: bold,
+            italic: italic,
+            underline: underline
         )
         return rgba
     }

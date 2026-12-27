@@ -863,7 +863,8 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
               let origin = textOrigin,
               let editableImage, let geometry = displayGeometry else { return }
         let text = editor.string
-        let measured = RasterText.size(text: text, fontName: textSettings.fontName, fontSize: textSettings.fontSize)
+        let measured = RasterText.size(text: text, fontName: textSettings.fontName, fontSize: textSettings.fontSize,
+                                       bold: textSettings.isBold, italic: textSettings.isItalic)
         let left = Int(max(0, min(Double(editableImage.bitmap.pixelsWide), floor(origin.x))))
         let top = Int(max(0, min(Double(editableImage.bitmap.pixelsHigh), floor(origin.y))))
         let right = Int(max(0, min(Double(editableImage.bitmap.pixelsWide), ceil(origin.x + measured.width))))
@@ -878,7 +879,8 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
         }
         RasterText.draw(text: text, fontName: textSettings.fontName, fontSize: textSettings.fontSize,
                         origin: CGPoint(x: origin.x - Double(left), y: origin.y - Double(top)),
-                        color: primaryColor, width: width, height: height, rgba: &rgba, selection: localSelection)
+                        color: primaryColor, width: width, height: height, rgba: &rgba, selection: localSelection,
+                        bold: textSettings.isBold, italic: textSettings.isItalic, underline: textSettings.isUnderlined)
         let data = Data(rgba) as CFData
         guard let provider = CGDataProvider(data: data),
               let cgImage = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -1180,14 +1182,19 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     private func updateTextEditorStyle() {
         guard let editor = textEditor else { return }
         let fontSize = CGFloat(textSettings.fontSize * (displayGeometry?.scale ?? 1))
-        let font = NSFont(name: textSettings.fontName, size: max(1, fontSize)) ?? NSFont.systemFont(ofSize: max(1, fontSize))
+        let font = RasterText.font(family: textSettings.fontName, size: max(1, fontSize), bold: textSettings.isBold, italic: textSettings.isItalic)
         editor.font = font
         editor.textColor = .clear
         editor.insertionPointColor = primaryColor.nsColor
-        editor.typingAttributes = [.font: font, .foregroundColor: NSColor.clear]
+        var typing: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.clear]
+        if textSettings.isUnderlined { typing[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        editor.typingAttributes = typing
         if let storage = editor.textStorage, storage.length > 0 {
-            storage.addAttributes([.font: font, .foregroundColor: NSColor.clear],
+            storage.addAttributes(typing,
                                   range: NSRange(location: 0, length: storage.length))
+            if !textSettings.isUnderlined {
+                storage.removeAttribute(.underlineStyle, range: NSRange(location: 0, length: storage.length))
+            }
         }
         updateTextEditorHitRegion(using: displayGeometry)
         needsDisplay = true
@@ -1206,7 +1213,7 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     private func updateTextEditorHitRegion(using geometry: ImageDisplayGeometry?) {
         guard let editor = textEditor, let geometry else { return }
         let measured = RasterText.size(text: editor.string, fontName: textSettings.fontName,
-                                       fontSize: textSettings.fontSize)
+                                       fontSize: textSettings.fontSize, bold: textSettings.isBold, italic: textSettings.isItalic)
         editor.updateEditableTextBounds(CGSize(width: measured.width * geometry.scale,
                                                height: measured.height * geometry.scale))
     }
@@ -1236,7 +1243,8 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
         if commit, let origin {
             _ = editableImage?.applyText(text, fontName: textSettings.fontName,
                                          fontSize: textSettings.fontSize, origin: origin,
-                                         color: primaryColor, selection: selection)
+                                         color: primaryColor, selection: selection, bold: textSettings.isBold,
+                                         italic: textSettings.isItalic, underline: textSettings.isUnderlined)
         }
         window?.makeFirstResponder(self)
         needsDisplay = true

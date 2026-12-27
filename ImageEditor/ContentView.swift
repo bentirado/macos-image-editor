@@ -793,7 +793,7 @@ private struct TextToolbar: View {
     @Binding var settings: TextSettings
     let primaryColor: PaintColor
 
-    private let fontNames = ["Helvetica", "Arial", "Times New Roman", "Georgia", "Courier New"]
+    private var fontNames: [String] { RasterText.availableFontFamilies }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -804,6 +804,37 @@ private struct TextToolbar: View {
             .accessibilityLabel("Text Font")
             .accessibilityIdentifier("text-font-picker")
             .frame(width: 150)
+
+            Toggle(isOn: $settings.isBold) {
+                Image(systemName: "bold")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 34, height: 32)
+                    .contentShape(Rectangle())
+            }
+                .toggleStyle(.button)
+                .controlSize(.large)
+                .accessibilityLabel("Bold")
+                .accessibilityIdentifier("text-bold-toggle")
+            Toggle(isOn: $settings.isItalic) {
+                Image(systemName: "italic")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 34, height: 32)
+                    .contentShape(Rectangle())
+            }
+                .toggleStyle(.button)
+                .controlSize(.large)
+                .accessibilityLabel("Italic")
+                .accessibilityIdentifier("text-italic-toggle")
+            Toggle(isOn: $settings.isUnderlined) {
+                Image(systemName: "underline")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 34, height: 32)
+                    .contentShape(Rectangle())
+            }
+                .toggleStyle(.button)
+                .controlSize(.large)
+                .accessibilityLabel("Underline")
+                .accessibilityIdentifier("text-underline-toggle")
 
             Text("Size")
                 .foregroundStyle(.secondary)

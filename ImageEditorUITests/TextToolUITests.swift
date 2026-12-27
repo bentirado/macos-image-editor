@@ -17,6 +17,28 @@ final class TextToolUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["active-tool-name"].value as? String, "Text")
     }
 
+    func testTextToolbarExposesInstalledFontsAndStyleOptions() {
+        let app = XCUIApplication()
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer { app.terminate() }
+
+        app.typeKey("t", modifierFlags: [])
+
+        let fontPicker = app.popUpButtons["text-font-picker"]
+        XCTAssertTrue(fontPicker.waitForExistence(timeout: 5))
+        let descendants = app.descendants(matching: .any)
+        for identifier in ["text-bold-toggle", "text-italic-toggle", "text-underline-toggle"] {
+            let control = descendants[identifier]
+            XCTAssertTrue(control.exists)
+            XCTAssertGreaterThanOrEqual(control.frame.width, 30, "\(identifier) should be at least 30 points wide")
+            XCTAssertGreaterThanOrEqual(control.frame.height, 30, "\(identifier) should be at least 30 points tall")
+        }
+
+        fontPicker.click()
+        XCTAssertGreaterThan(app.menuItems.count, 5)
+    }
+
     func testCanvasTextEditorSupportsNewlinesAndEscapeCancels() {
         let app = XCUIApplication()
         app.launchWithoutRestoredWindows()

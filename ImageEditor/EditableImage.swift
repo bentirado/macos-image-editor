@@ -3343,11 +3343,12 @@ extension EditableImage {
     /// Text coordinates and font size use top-left-origin image pixels.
     @discardableResult
     func applyText(_ text: String, fontName: String, fontSize: Double, origin: CGPoint,
-                   color: PaintColor, selection: Selection?) -> Bool {
+                   color: PaintColor, selection: Selection?, bold: Bool = false,
+                   italic: Bool = false, underline: Bool = false) -> Bool {
         guard !text.isEmpty, fontSize.isFinite, fontSize > 0,
               origin.x.isFinite, origin.y.isFinite,
               floatingPixelMove == nil, floatingPixelPaste == nil else { return false }
-        let measured = RasterText.size(text: text, fontName: fontName, fontSize: fontSize)
+        let measured = RasterText.size(text: text, fontName: fontName, fontSize: fontSize, bold: bold, italic: italic)
         let left = Int(max(0, min(Double(bitmap.pixelsWide), floor(origin.x))))
         let top = Int(max(0, min(Double(bitmap.pixelsHigh), floor(origin.y))))
         let right = Int(max(0, min(Double(bitmap.pixelsWide), ceil(origin.x + measured.width))))
@@ -3363,7 +3364,7 @@ extension EditableImage {
         RasterText.draw(text: text, fontName: fontName, fontSize: fontSize,
                         origin: CGPoint(x: origin.x - Double(left), y: origin.y - Double(top)),
                         color: color, width: rect.width, height: rect.height,
-                        rgba: &rgba, selection: localSelection)
+                        rgba: &rgba, selection: localSelection, bold: bold, italic: italic, underline: underline)
 
         var changed = false
         for y in 0..<rect.height {
