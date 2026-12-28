@@ -64,6 +64,49 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         try assertRedPixels(on: canvas, presentAt: (128, 128), absentAt: (35, 55))
     }
 
+    /// Delete and Cut handle a floating move, and two undo steps restore its destination then source.
+    func testDeleteAndCutWorkOnFloatingMovePixels() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        let window = editorCanvasWindow(in: app)
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        app.buttons["Move Pixels"].click()
+        dragImagePoint(35, 55, to: 135, 155, in: canvas, window: window)
+        assertSelection("x=120,y=140,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (135, 155), absentAt: (35, 55))
+        canvas.typeKey(.delete, modifierFlags: [])
+        try assertNoRedPixels(on: canvas, at: [(35, 55), (135, 155)])
+
+        canvas.typeKey("z", modifierFlags: .command)
+        try assertRedPixels(on: canvas, presentAt: (135, 155), absentAt: (35, 55))
+        canvas.typeKey("z", modifierFlags: .command)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (135, 155))
+
+        dragImagePoint(35, 55, to: 135, 155, in: canvas, window: window)
+        assertSelection("x=120,y=140,width=30,height=30", on: canvas)
+        canvas.typeKey("x", modifierFlags: .command)
+        try assertNoRedPixels(on: canvas, at: [(35, 55), (135, 155)])
+        canvas.typeKey("v", modifierFlags: .command)
+        assertSelection("x=113,y=113,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (128, 128), absentAt: (35, 55))
+        try assertNoRedPixels(on: canvas, at: [(135, 155)])
+    }
+
     /// Verifies editing tools flank the canvas opposite Layers and remain usable as buttons.
     func testToolsAppearLeftOfCanvasAndLayersOnRight() throws {
         let fixture = try makeFixture()
@@ -592,6 +635,23 @@ final class SelectionMoveRegressionUITests: XCTestCase {
             )?.usingColorSpace(.sRGB), file: file, line: line)
             let isRed = color.redComponent > 0.7 && color.greenComponent < 0.4 && color.blueComponent < 0.4
             XCTAssertEqual(isRed, expected, "Image point \(point) rendered as \(color)", file: file, line: line)
+        }
+    }
+
+    private func assertNoRedPixels(on canvas: XCUIElement, at points: [(Int, Int)],
+                                   file: StaticString = #filePath, line: UInt = #line) throws {
+        let frame = canvas.frame
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: canvas.screenshot().pngRepresentation), file: file, line: line)
+        let imageRect = fittedImageRect(in: CGRect(origin: .zero, size: frame.size), width: 256, height: 256)
+        for point in points {
+            let x = imageRect.minX + CGFloat(point.0) * imageRect.width / 256
+            let y = imageRect.minY + CGFloat(point.1) * imageRect.height / 256
+            let color = try XCTUnwrap(bitmap.colorAt(
+                x: Int(x * CGFloat(bitmap.pixelsWide) / frame.width),
+                y: Int(y * CGFloat(bitmap.pixelsHigh) / frame.height)
+            )?.usingColorSpace(.sRGB), file: file, line: line)
+            XCTAssertFalse(color.redComponent > 0.7 && color.greenComponent < 0.4 && color.blueComponent < 0.4,
+                           "Image point \(point) should not be red, but rendered as \(color)", file: file, line: line)
         }
     }
 

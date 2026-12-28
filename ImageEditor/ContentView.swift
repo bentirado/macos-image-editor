@@ -266,7 +266,7 @@ struct ContentView: View {
                 paste: { pasteFromClipboard() },
                 selectAll: { selectEntireImage() },
                 canCopy: editableImage?.canCopyPixels(in: canvasSelection) == true,
-                canCut: editableImage?.canCopyPixels(in: canvasSelection) == true,
+                canCut: editableImage?.canCutPixels(in: canvasSelection) == true,
                 canSelectAll: editableImage != nil && canvasTool != .movePixels
             )
         )
@@ -612,18 +612,30 @@ struct ContentView: View {
 
     private func cutSelectionToClipboard() -> Bool {
         guard let editableImage,
-              let canvasSelection,
-              let snapshot = editableImage.copyPixels(in: canvasSelection),
+              let selection = selectionAfterSettlingFloatingMove(in: editableImage),
+              let snapshot = editableImage.copyPixels(in: selection),
               ImageClipboard.write(snapshot) else {
             return false
         }
-        return editableImage.cutPixels(in: canvasSelection) != nil
+        return editableImage.cutPixels(in: selection) != nil
     }
 
     /// Deletes selected pixels without changing the system pasteboard.
     private func deleteSelection() -> Bool {
-        guard let editableImage, let canvasSelection else { return false }
-        return editableImage.deletePixels(in: canvasSelection)
+        guard let editableImage,
+              let selection = selectionAfterSettlingFloatingMove(in: editableImage) else { return false }
+        return editableImage.deletePixels(in: selection)
+    }
+
+    /// Commits a moved region before cut/delete so the selected destination pixels enter history first.
+    private func selectionAfterSettlingFloatingMove(in editableImage: EditableImage) -> Selection? {
+        guard let selection = canvasSelection else { return nil }
+        guard editableImage.floatingPixelMove != nil else { return selection }
+        let previousRestoreVersion = editableImage.selectionRestoreVersion
+        guard editableImage.commitFloatingPixelMove() else { return nil }
+        return editableImage.selectionRestoreVersion == previousRestoreVersion
+            ? selection
+            : editableImage.selectionAfterHistoryAction
     }
 
     /// Settles any floating edit before replacing its outline with the full canvas.

@@ -579,6 +579,10 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
         if (event.keyCode == 51 || event.keyCode == 117),
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            let selection = selectionManager.selection, let editableImage {
+            if editableImage.floatingPixelMove != nil,
+               !editableImage.commitFloatingPixelMove() {
+                return
+            }
             _ = editableImage.deletePixels(in: selection)
             needsDisplay = true
             return

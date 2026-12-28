@@ -1212,6 +1212,12 @@ final class EditableImage {
         return pixelRectangle(for: selection) != nil
     }
 
+    /// Whether the current selection can be cut, including a moved region that is still floating.
+    func canCutPixels(in selection: Selection?) -> Bool {
+        guard floatingPixelPaste == nil, let selection else { return false }
+        return pixelRectangle(for: selection) != nil
+    }
+
     /// Removes the selected pixels with Undo support without using the clipboard.
     @discardableResult
     func deletePixels(in selection: Selection) -> Bool {
