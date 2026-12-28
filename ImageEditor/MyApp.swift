@@ -264,6 +264,10 @@ private struct CanvasToolCommands: Commands {
             Button("Pan") { canvasTool?.wrappedValue = .pan }
                 .keyboardShortcut("h", modifiers: [])
                 .disabled(canvasTool == nil)
+
+            Button("Gradient") { canvasTool?.wrappedValue = .gradient }
+                .keyboardShortcut("g", modifiers: [])
+                .disabled(canvasTool == nil)
         }
     }
 

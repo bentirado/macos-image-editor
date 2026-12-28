@@ -288,6 +288,13 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     var textSettings = TextSettings() {
         didSet { updateTextEditorStyle() }
     }
+    var gradientSettings = GradientSettings()
+    private var gradientStart: CGPoint?
+    private var gradientEnd: CGPoint?
+    private var gradientSelection: Selection?
+    private var gradientReversed = false
+    private var gradientPreview: NSImage?
+    private var lastGradientPreviewUpdate = 0.0
     private var linePoints: [CGPoint] = []
     private var lineDrag: Int?
     private var lineCreating = false
@@ -643,7 +650,9 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
             }
             : nil
         let imageToDraw: NSImage?
-        if brushPreview != nil, strokeIsEraser, activeLayerIsVisible, let base = editableImage?.imageBelowEraserPreview(id: brushPreviewID) {
+        if gradientStart != nil, let gradientPreview {
+            imageToDraw = gradientPreview
+        } else if brushPreview != nil, strokeIsEraser, activeLayerIsVisible, let base = editableImage?.imageBelowEraserPreview(id: brushPreviewID) {
             imageToDraw = base
         } else if brushPreview != nil, activeLayerIsVisible, let base = editableImage?.imageThroughBrushLayer(id: brushPreviewID) {
             imageToDraw = base
@@ -1264,6 +1273,15 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if tool == .gradient {
+            guard let point = displayGeometry?.imagePoint(fromCanvasPoint: convert(event.locationInWindow, from: nil)) else { return }
+            gradientStart = point
+            gradientEnd = point
+            gradientSelection = selectionManager.selection
+            gradientReversed = true
+            gradientPreview = nil
+            return
+        }
         if tool == .colorPicker {
             sampleColor(at: convert(event.locationInWindow, from: nil), secondary: true)
             return
@@ -1289,6 +1307,13 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if tool == .gradient, gradientStart != nil,
+           let point = displayGeometry?.clampedImagePoint(fromCanvasPoint: convert(event.locationInWindow, from: nil)) {
+            gradientEnd = point
+            updateGradientPreview()
+            needsDisplay = true
+            return
+        }
         if tool == .shape { dragShape(to: convert(event.locationInWindow, from: nil), constrained: event.modifierFlags.contains(.shift)); return }
         if tool == .line { dragLine(to: convert(event.locationInWindow, from: nil)); return }
         guard tool == .paintbrush || tool == .pencil else { super.rightMouseDragged(with: event); return }
@@ -1296,6 +1321,7 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if tool == .gradient { finishGradient(at: convert(event.locationInWindow, from: nil)); return }
         if tool == .shape { dragShape(to: convert(event.locationInWindow, from: nil), constrained: event.modifierFlags.contains(.shift)); endShapeDrag(); return }
         if tool == .line { dragLine(to: convert(event.locationInWindow, from: nil)); lineDrag = nil; lineCreating = false; return }
         guard tool == .paintbrush || tool == .pencil else { super.rightMouseUp(with: event); return }
@@ -1337,6 +1363,16 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
         if tool == .text {
             guard let imagePoint = geometry.imagePoint(fromCanvasPoint: canvasPoint) else { return }
             beginText(at: imagePoint)
+            return
+        }
+
+        if tool == .gradient {
+            guard let imagePoint = geometry.imagePoint(fromCanvasPoint: canvasPoint) else { return }
+            gradientStart = imagePoint
+            gradientEnd = imagePoint
+            gradientSelection = selectionManager.selection
+            gradientReversed = false
+            gradientPreview = nil
             return
         }
 
@@ -1515,6 +1551,35 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
         needsDisplay = true
     }
 
+    private func finishGradient(at canvasPoint: CGPoint) {
+        guard let start = gradientStart,
+              let end = displayGeometry?.clampedImagePoint(fromCanvasPoint: canvasPoint),
+              let editableImage else {
+            gradientStart = nil; gradientEnd = nil; gradientSelection = nil
+            return
+        }
+        _ = editableImage.applyGradient(from: start, to: end, kind: gradientSettings.kind, mode: gradientSettings.mode,
+                                        primary: primaryColor, secondary: secondaryColor,
+                                        selection: gradientSelection, reversed: gradientReversed)
+        gradientStart = nil
+        gradientEnd = nil
+        gradientSelection = nil
+        gradientReversed = false
+        gradientPreview = nil
+        needsDisplay = true
+    }
+
+    private func updateGradientPreview() {
+        guard let start = gradientStart, let end = gradientEnd, let editableImage else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastGradientPreviewUpdate >= 1.0 / 30.0 else { return }
+        lastGradientPreviewUpdate = now
+        gradientPreview = editableImage.gradientPreviewImage(from: start, to: end, kind: gradientSettings.kind,
+                                                             mode: gradientSettings.mode, primary: primaryColor,
+                                                             secondary: secondaryColor, selection: gradientSelection,
+                                                             reversed: gradientReversed)
+    }
+
     /// Samples the visible layer composite at an in-image point without editing pixels.
     private func sampleColor(at canvasPoint: CGPoint, secondary: Bool) {
         guard let imagePoint = displayGeometry?.imagePoint(fromCanvasPoint: canvasPoint),
@@ -1535,6 +1600,13 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
 
         let canvasPoint = convert(event.locationInWindow, from: nil)
         lastMouseCanvasPoint = canvasPoint
+        if tool == .gradient, gradientStart != nil,
+           let point = displayGeometry?.clampedImagePoint(fromCanvasPoint: canvasPoint) {
+            gradientEnd = point
+            updateGradientPreview()
+            needsDisplay = true
+            return
+        }
         if shapeStart != nil, !shapeReady || shapeHandle != nil { dragShape(to: canvasPoint, constrained: event.modifierFlags.contains(.shift)); return }
         if lineDrag != nil { dragLine(to: canvasPoint); return }
         if strokeColor != nil { appendBrush(at: canvasPoint); return }
@@ -1567,6 +1639,7 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     override func mouseUp(with event: NSEvent) {
         let canvasPoint = convert(event.locationInWindow, from: nil)
         lastMouseCanvasPoint = canvasPoint
+        if tool == .gradient, gradientStart != nil { finishGradient(at: canvasPoint); return }
         if shapeStart != nil { dragShape(to: canvasPoint, constrained: event.modifierFlags.contains(.shift)); endShapeDrag(); return }
         if lineDrag != nil { dragLine(to: canvasPoint); lineDrag = nil; lineCreating = false; return }
         if strokeColor != nil { appendBrush(at: canvasPoint); finishBrush(); return }

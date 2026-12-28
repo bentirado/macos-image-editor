@@ -992,6 +992,69 @@ final class EditableImage {
         return bitmap
     }
 
+    private static func scaledBitmap(_ source: NSBitmapImageRep, width: Int, height: Int) -> NSBitmapImageRep? {
+        guard let target = makeTransparentBitmap(width: width, height: height, size: NSSize(width: width, height: height),
+                                                 colorSpaceName: .deviceRGB) else { return nil }
+        // Avoid relying on NSGraphicsContext for a bitmap-to-bitmap resize. AppKit may not
+        // provide that context in non-UI callers (including preview/history tests), which
+        // would make an otherwise valid gradient preview disappear entirely.
+        guard width > 0, height > 0, source.pixelsWide > 0, source.pixelsHigh > 0 else { return nil }
+        let supportsDirectSamples = source.bitsPerSample == 8
+            && !source.isPlanar
+            && (source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB)
+            && source.samplesPerPixel == (source.hasAlpha ? 4 : 3)
+            && (source.bitsPerPixel == 24 || source.bitsPerPixel == 32)
+            && (source.hasAlpha
+                ? (source.bitmapFormat.isEmpty
+                    || source.bitmapFormat == [.alphaNonpremultiplied]
+                    || source.bitmapFormat == [.alphaFirst]
+                    || source.bitmapFormat == [.alphaFirst, .alphaNonpremultiplied])
+                : source.bitmapFormat.isEmpty)
+
+        if supportsDirectSamples, let sourceData = source.bitmapData, let targetData = target.bitmapData {
+            let sourceBytesPerPixel = source.bitsPerPixel / 8
+            let sourceAlphaIndex = source.hasAlpha
+                ? (source.bitmapFormat.contains(.alphaFirst) ? 0 : 3)
+                : -1
+            let sourceColorStart = sourceAlphaIndex == 0 ? 1 : 0
+            let sourcePremultiplied = source.hasAlpha
+                && !source.bitmapFormat.contains(.alphaNonpremultiplied)
+            let sourceXs = (0..<width).map {
+                min(source.pixelsWide - 1, Int((Double($0) + 0.5) * Double(source.pixelsWide) / Double(width)))
+            }
+            let sourceYs = (0..<height).map {
+                min(source.pixelsHigh - 1, Int((Double($0) + 0.5) * Double(source.pixelsHigh) / Double(height)))
+            }
+            for y in 0..<height {
+                let sourceRow = sourceData.advanced(by: sourceYs[y] * source.bytesPerRow)
+                let targetRow = targetData.advanced(by: y * target.bytesPerRow)
+                for x in 0..<width {
+                    let sourceIndex = sourceXs[x] * sourceBytesPerPixel
+                    let targetIndex = x * 4
+                    let alpha = sourceAlphaIndex >= 0 ? Int(sourceRow[sourceIndex + sourceAlphaIndex]) : 255
+                    targetRow[targetIndex + 3] = UInt8(alpha)
+                    for channel in 0..<3 {
+                        let component = Int(sourceRow[sourceIndex + sourceColorStart + channel])
+                        targetRow[targetIndex + channel] = UInt8(sourcePremultiplied && alpha > 0
+                            ? min(255, (component * 255 + alpha / 2) / alpha)
+                            : (sourcePremultiplied ? 0 : component))
+                    }
+                }
+            }
+        } else {
+            // Preserve support for uncommon AppKit bitmap encodings through color conversion.
+            for y in 0..<height {
+                let sourceY = min(source.pixelsHigh - 1, Int((Double(y) + 0.5) * Double(source.pixelsHigh) / Double(height)))
+                for x in 0..<width {
+                    let sourceX = min(source.pixelsWide - 1, Int((Double(x) + 0.5) * Double(source.pixelsWide) / Double(width)))
+                    guard let color = source.colorAt(x: sourceX, y: sourceY)?.usingColorSpace(.deviceRGB) else { return nil }
+                    target.setColor(color, atX: x, y: y)
+                }
+            }
+        }
+        return target
+    }
+
     /// Whether this bitmap format can be moved by the pixel tool.
     var supportsPixelMovement: Bool {
         !bitmap.bitmapFormat.contains(.floatingPointSamples)
@@ -3201,6 +3264,114 @@ final class EditableImage {
         layer.state.imageWrapper = image
     }
 
+}
+
+extension EditableImage {
+    /// Builds a capped, layer-aware gradient preview without changing document pixels.
+    func gradientPreviewImage(from start: CGPoint, to end: CGPoint, kind: GradientKind, mode: GradientMode,
+                              primary: PaintColor, secondary: PaintColor, selection: Selection?, reversed: Bool,
+                              maximumDimension: Int = 320) -> NSImage? {
+        let factor = min(1, Double(maximumDimension) / Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)))
+        let width = max(1, Int((Double(bitmap.pixelsWide) * factor).rounded()))
+        let height = max(1, Int((Double(bitmap.pixelsHigh) * factor).rounded()))
+        let visibleLayerIndices = layers.indices.filter { layers[$0].isVisible }
+        if visibleLayerIndices.count == 1, let index = visibleLayerIndices.first,
+           let previewLayer = Self.scaledBitmap(layers[index].bitmap, width: width, height: height) {
+            if index == activeLayerIndex,
+               !applyGradientPreview(to: previewLayer, from: start, to: end, kind: kind, mode: mode,
+                                     primary: primary, secondary: secondary, selection: selection,
+                                     reversed: reversed, factor: factor) { return nil }
+            previewLayer.size = NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+            let image = NSImage(size: previewLayer.size)
+            image.addRepresentation(previewLayer)
+            return image
+        }
+        guard let composite = Self.makeTransparentBitmap(width: width, height: height,
+                                                         size: NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh),
+                                                         colorSpaceName: .deviceRGB) else { return nil }
+        for index in visibleLayerIndices {
+            guard let scaled = Self.scaledBitmap(layers[index].bitmap, width: width, height: height) else { return nil }
+            if index == activeLayerIndex,
+               !applyGradientPreview(to: scaled, from: start, to: end, kind: kind, mode: mode,
+                                     primary: primary, secondary: secondary, selection: selection,
+                                     reversed: reversed, factor: factor) { return nil }
+            guard Self.composite(scaled, over: composite) else { return nil }
+        }
+        composite.size = NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        let image = NSImage(size: composite.size)
+        image.addRepresentation(composite)
+        return image
+    }
+
+    private func applyGradientPreview(to scaled: NSBitmapImageRep, from start: CGPoint, to end: CGPoint,
+                                      kind: GradientKind, mode: GradientMode, primary: PaintColor,
+                                      secondary: PaintColor, selection: Selection?, reversed: Bool,
+                                      factor: Double) -> Bool {
+        guard scaled.samplesPerPixel == 4, scaled.bitsPerSample == 8, !scaled.isPlanar,
+              scaled.bitmapFormat == [.alphaNonpremultiplied], let bytes = scaled.bitmapData else { return false }
+        RasterGradient.draw(from: CGPoint(x: start.x * factor, y: start.y * factor),
+                            to: CGPoint(x: end.x * factor, y: end.y * factor), kind: kind, mode: mode,
+                            primary: primary, secondary: secondary, width: scaled.pixelsWide,
+                            height: scaled.pixelsHigh, bytes: bytes, bytesPerRow: scaled.bytesPerRow,
+                            selection: selection, selectionCoordinateScale: 1 / factor, reversed: reversed)
+        return true
+    }
+
+    /// Applies a gradient to the active layer and records it as one undoable edit.
+    @discardableResult
+    func applyGradient(from start: CGPoint, to end: CGPoint, kind: GradientKind, mode: GradientMode,
+                       primary: PaintColor, secondary: PaintColor, selection: Selection?, reversed: Bool) -> Bool {
+        guard start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite,
+              hypot(end.x - start.x, end.y - start.y) > 0, ensureAlphaChannel() else { return false }
+        let rect = PixelRectangle(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        guard let previous = makePixelRegion(from: bitmap, rectangle: rect),
+              let output = makePixelRegion(from: bitmap, rectangle: rect) else { return false }
+        var changed = false
+        if output.bitsPerSample == 8, output.samplesPerPixel == 4, output.bitsPerPixel == 32,
+           !output.isPlanar, output.hasAlpha,
+           (output.colorSpaceName == .deviceRGB || output.colorSpaceName == .calibratedRGB),
+           output.bitmapFormat == [.alphaNonpremultiplied], let outputBytes = output.bitmapData {
+            RasterGradient.draw(from: start, to: end, kind: kind, mode: mode, primary: primary, secondary: secondary,
+                                width: rect.width, height: rect.height, bytes: outputBytes,
+                                bytesPerRow: output.bytesPerRow, selection: selection, reversed: reversed)
+            changed = true
+        } else {
+            // Keep color-managed fallback support for uncommon source encodings.
+            var rgba = [UInt8](repeating: 0, count: rect.width * rect.height * 4)
+            for y in 0..<rect.height {
+                for x in 0..<rect.width {
+                    guard let color = previous.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                    let i = (y * rect.width + x) * 4
+                    rgba[i] = UInt8((color.redComponent * 255).rounded())
+                    rgba[i + 1] = UInt8((color.greenComponent * 255).rounded())
+                    rgba[i + 2] = UInt8((color.blueComponent * 255).rounded())
+                    rgba[i + 3] = UInt8((color.alphaComponent * 255).rounded())
+                }
+            }
+            RasterGradient.draw(from: start, to: end, kind: kind, mode: mode, primary: primary, secondary: secondary,
+                                width: rect.width, height: rect.height, rgba: &rgba, selection: selection, reversed: reversed)
+            for y in 0..<rect.height {
+                for x in 0..<rect.width {
+                    if let selection, !selection.contains(imagePoint: CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) { continue }
+                    let i = (y * rect.width + x) * 4
+                    let color = NSColor(deviceRed: Double(rgba[i]) / 255, green: Double(rgba[i + 1]) / 255,
+                                        blue: Double(rgba[i + 2]) / 255, alpha: Double(rgba[i + 3]) / 255)
+                    output.setColor(color, atX: x, y: y)
+                    changed = true
+                }
+            }
+        }
+        guard changed, copyPixelRegion(from: output, toX: 0, y: 0) else { return false }
+        let before = committedStateToken, after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after,
+                                     compressionThresholdInBytes: undoMemoryLimitInBytes)
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
 }
 
 extension EditableImage {

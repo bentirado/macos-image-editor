@@ -17,6 +17,7 @@ enum CanvasTool: Hashable {
     case movePixels
     case pan
     case text
+    case gradient
 }
 
 /// Font settings applied to new text placed on the canvas.
@@ -28,6 +29,11 @@ struct TextSettings: Equatable {
     var isUnderlined = false
 }
 
+struct GradientSettings: Equatable {
+    var kind: GradientKind = .linear
+    var mode: GradientMode = .color
+}
+
 struct ImageCanvas: NSViewRepresentable {
     
     let document: ImageDocument?
@@ -37,6 +43,7 @@ struct ImageCanvas: NSViewRepresentable {
     let shapeSettings: ShapeSettings
     let lineSettings: LineSettings
     let textSettings: TextSettings
+    let gradientSettings: GradientSettings
     let primaryColor: PaintColor
     let secondaryColor: PaintColor
     let viewport: CanvasViewport
@@ -78,6 +85,7 @@ struct ImageCanvas: NSViewRepresentable {
         nsView.shapeSettings = shapeSettings
         nsView.lineSettings = lineSettings
         nsView.textSettings = textSettings
+        nsView.gradientSettings = gradientSettings
         nsView.primaryColor = primaryColor
         nsView.secondaryColor = secondaryColor
         nsView.tool = tool

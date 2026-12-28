@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var shapeSettings = ShapeSettings()
     @State private var lineSettings = LineSettings()
     @State private var textSettings = TextSettings()
+    @State private var gradientSettings = GradientSettings()
     @State private var canvasTool: CanvasTool = .selection
     @State private var canvasSelection: Selection?
     @State private var selectAllRequest = 0
@@ -123,6 +124,7 @@ struct ContentView: View {
                 if canvasTool == .text {
                     TextToolbar(settings: $textSettings, primaryColor: primaryColor)
                 }
+                if canvasTool == .gradient { GradientToolbar(settings: $gradientSettings) }
             }
             .font(.caption)
             .padding(.leading, 14)
@@ -140,6 +142,7 @@ struct ContentView: View {
                     shapeSettings: shapeSettings,
                     lineSettings: lineSettings,
                     textSettings: textSettings,
+                    gradientSettings: gradientSettings,
                     primaryColor: primaryColor,
                     secondaryColor: secondaryColor,
                     viewport: canvasViewport,
@@ -326,6 +329,8 @@ struct ContentView: View {
                 .help("Shape (O)")
             toolButton("Line", symbol: "line.diagonal", tool: .line)
                 .help("Line (L). Drag the center handle to curve, Return to apply, Escape to cancel.")
+            toolButton("Gradient", symbol: "paintpalette", tool: .gradient)
+                .help("Gradient (G)")
             toolButton("Text", symbol: "textformat", tool: .text)
                 .help("Text (T). Click to type; click elsewhere to commit; Escape to cancel.")
             toolButton("Eraser", symbol: "eraser", tool: .eraser)
@@ -379,6 +384,7 @@ struct ContentView: View {
         case .shape: "Shape"
         case .line: "Line"
         case .text: "Text"
+        case .gradient: "Gradient"
         case .fillBucket: "Fill Bucket"
         case .magicWand: "Magic Wand"
         case .colorPicker: "Color Picker"
@@ -398,6 +404,7 @@ struct ContentView: View {
         case .shape: "square.on.circle"
         case .line: "line.diagonal"
         case .text: "textformat"
+        case .gradient: "paintpalette"
         case .fillBucket: "drop.fill"
         case .magicWand: "wand.and.stars"
         case .colorPicker: "eyedropper"
@@ -856,5 +863,27 @@ private struct TextToolbar: View {
                 .help("Text uses the current primary color from Colors.")
         }
         .buttonStyle(.borderless)
+    }
+}
+
+private struct GradientToolbar: View {
+    @Binding var settings: GradientSettings
+
+    var body: some View {
+        Picker("Gradient Type", selection: $settings.kind) {
+            ForEach(GradientKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
+        }
+        .labelsHidden()
+        .accessibilityLabel("Gradient Type")
+        .accessibilityIdentifier("gradient-type-picker")
+        .frame(width: 165)
+
+        Picker("Gradient Mode", selection: $settings.mode) {
+            ForEach(GradientMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+        }
+        .labelsHidden()
+        .accessibilityLabel("Gradient Mode")
+        .accessibilityIdentifier("gradient-mode-picker")
+        .frame(width: 120)
     }
 }
