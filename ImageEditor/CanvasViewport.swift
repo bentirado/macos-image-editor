@@ -94,6 +94,12 @@ final class CanvasViewport {
         setZoomScale(zoomScale / Self.zoomStep, around: point)
     }
 
+    /// Applies a continuous zoom factor around a canvas-space point.
+    func zoom(byFactor factor: Double, around point: CGPoint) {
+        guard factor.isFinite, factor > 0 else { return }
+        setZoomScale(zoomScale * factor, around: point)
+    }
+
     /// Sets 100% zoom, where one image pixel maps to one canvas point.
     func set100Percent(around point: CGPoint) {
         setZoomScale(1, around: point)

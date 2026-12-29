@@ -54,6 +54,33 @@ final class CanvasViewportTests: XCTestCase {
         XCTAssertEqual(canvasPointAfterZoom.y, pointer.y, accuracy: 0.0001)
     }
 
+    /// Verifies continuous gesture zoom accepts scale factors and keeps the pointer anchor fixed.
+    func testMagnificationZoomPreservesImagePointUnderPointer() throws {
+        var viewport = makeViewport()
+        viewport.set100Percent(around: CGPoint(x: 200, y: 150))
+        let pointer = CGPoint(x: 137, y: 91)
+        let imagePointBeforeZoom = try XCTUnwrap(viewport.geometry.imagePoint(fromCanvasPoint: pointer))
+
+        viewport.zoom(byFactor: 1.5, around: pointer)
+
+        XCTAssertEqual(viewport.zoomScale, 1.5, accuracy: 0.0001)
+        let canvasPointAfterZoom = viewport.geometry.canvasPoint(fromImagePoint: imagePointBeforeZoom)
+        XCTAssertEqual(canvasPointAfterZoom.x, pointer.x, accuracy: 0.0001)
+        XCTAssertEqual(canvasPointAfterZoom.y, pointer.y, accuracy: 0.0001)
+    }
+
+    /// Verifies gesture zoom clamps invalid factors and respects supported zoom bounds.
+    func testMagnificationZoomClampsScaleAndIgnoresInvalidFactors() {
+        var viewport = makeViewport()
+        viewport.set100Percent(around: viewport.canvasCenter)
+
+        viewport.zoom(byFactor: 0, around: viewport.canvasCenter)
+        XCTAssertEqual(viewport.zoomScale, 1, accuracy: 0.0001)
+
+        viewport.zoom(byFactor: 100, around: viewport.canvasCenter)
+        XCTAssertEqual(viewport.zoomScale, CanvasViewport.maximumZoomScale, accuracy: 0.0001)
+    }
+
     /// Verifies image and canvas coordinates round-trip at non-fit zoom with a pan offset.
     func testCoordinateMappingRoundTripsAtZoomAndPan() throws {
         var viewport = makeViewport()

@@ -1558,11 +1558,25 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard event.hasPreciseScrollingDeltas else { super.scrollWheel(with: event); return }
-        viewport?.pan(by: CanvasViewport.panDelta(
-            forScrollingDeltaX: event.scrollingDeltaX,
-            scrollingDeltaY: event.scrollingDeltaY
-        ))
+        if event.hasPreciseScrollingDeltas {
+            viewport?.pan(by: CanvasViewport.panDelta(
+                forScrollingDeltaX: event.scrollingDeltaX,
+                scrollingDeltaY: event.scrollingDeltaY
+            ))
+        } else if event.scrollingDeltaY != 0 {
+            let point = convert(event.locationInWindow, from: nil)
+            viewport?.zoom(byFactor: pow(1.1, Double(event.scrollingDeltaY)), around: point)
+        } else {
+            super.scrollWheel(with: event)
+            return
+        }
+        needsDisplay = true
+    }
+
+    override func magnify(with event: NSEvent) {
+        let factor = 1 + Double(event.magnification)
+        let point = convert(event.locationInWindow, from: nil)
+        viewport?.zoom(byFactor: factor, around: point)
         needsDisplay = true
     }
 
