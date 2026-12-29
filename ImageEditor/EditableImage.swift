@@ -87,6 +87,7 @@ final class EditableImage {
                            afterActiveID: UUID, beforeStackToken: UUID, afterStackToken: UUID)
         case layerOpacity(layerID: UUID, before: Double, after: Double,
                           beforeStackToken: UUID, afterStackToken: UUID)
+        case layerFlip(layerID: UUID, horizontally: Bool, beforeStateToken: UUID, afterStateToken: UUID)
         case layerEdit(UUID)
         case canvasEdit(UUID)
     }
@@ -183,7 +184,7 @@ final class EditableImage {
             switch action {
             case let .layerAddition(added, _, _, _, _): layer = added
             case let .layerDeletion(deleted, _, _, _, _, _): layer = deleted
-            case .layerOpacity, .layerEdit, .canvasEdit: continue
+            case .layerOpacity, .layerFlip, .layerEdit, .canvasEdit: continue
             }
             if !layers.contains(where: { $0.id == layer.id }) { retained[layer.id] = layer }
         }
@@ -349,6 +350,31 @@ final class EditableImage {
         layerStackStateToken = UUID()
         invalidateCompositeCache()
         revision += 1
+        return true
+    }
+
+    /// Flips one layer's pixels without changing the editing target.
+    @discardableResult
+    func flipLayer(id: UUID, horizontally: Bool) -> Bool {
+        finishLayerOpacityAdjustment()
+        finishPendingLine()
+        guard let layer = layers.first(where: { $0.id == id }) else { return false }
+        if layer.id == activeLayer.id, !commitFloatingEditForActiveLayer() { return false }
+
+        let beforeStateToken = layer.state.committedStateToken
+        guard Self.flip(layer.bitmap, horizontally: horizontally) else { return false }
+        let afterStateToken = UUID()
+        layer.state.committedStateToken = afterStateToken
+        refreshImageWrapper(for: layer)
+        invalidateCompositeCache()
+        if layer.id != activeLayer.id { layer.state.revision += 1 }
+        revision += 1
+        appendDocumentAction(.layerFlip(
+            layerID: id,
+            horizontally: horizontally,
+            beforeStateToken: beforeStateToken,
+            afterStateToken: afterStateToken
+        ))
         return true
     }
 
@@ -548,6 +574,66 @@ final class EditableImage {
         return true
     }
 
+    /// Reverses pixel order in place while preserving the bitmap's exact sample bytes.
+    private static func flip(_ bitmap: NSBitmapImageRep, horizontally: Bool) -> Bool {
+        guard bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 else { return false }
+        if !bitmap.isPlanar, bitmap.bitsPerPixel.isMultiple(of: 8),
+           let data = bitmap.bitmapData {
+            let bytesPerPixel = bitmap.bitsPerPixel / 8
+            guard bytesPerPixel > 0 else { return false }
+            if horizontally {
+                for y in 0..<bitmap.pixelsHigh {
+                    let row = data.advanced(by: y * bitmap.bytesPerRow)
+                    for x in 0..<(bitmap.pixelsWide / 2) {
+                        let left = row.advanced(by: x * bytesPerPixel)
+                        let right = row.advanced(by: (bitmap.pixelsWide - 1 - x) * bytesPerPixel)
+                        for byte in 0..<bytesPerPixel {
+                            let value = left[byte]
+                            left[byte] = right[byte]
+                            right[byte] = value
+                        }
+                    }
+                }
+            } else {
+                for y in 0..<(bitmap.pixelsHigh / 2) {
+                    let top = data.advanced(by: y * bitmap.bytesPerRow)
+                    let bottom = data.advanced(by: (bitmap.pixelsHigh - 1 - y) * bitmap.bytesPerRow)
+                    for byte in 0..<bitmap.bytesPerRow {
+                        let value = top[byte]
+                        top[byte] = bottom[byte]
+                        bottom[byte] = value
+                    }
+                }
+            }
+            return true
+        }
+
+        let sampleCount = bitmap.samplesPerPixel
+        guard sampleCount > 0 else { return false }
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                let otherX = horizontally ? bitmap.pixelsWide - 1 - x : x
+                let otherY = horizontally ? y : bitmap.pixelsHigh - 1 - y
+                guard (horizontally ? x < bitmap.pixelsWide / 2 : y < bitmap.pixelsHigh / 2) else { continue }
+                var first = [Int](repeating: 0, count: sampleCount)
+                var second = [Int](repeating: 0, count: sampleCount)
+                first.withUnsafeMutableBufferPointer { buffer in
+                    if let address = buffer.baseAddress { bitmap.getPixel(address, atX: x, y: y) }
+                }
+                second.withUnsafeMutableBufferPointer { buffer in
+                    if let address = buffer.baseAddress { bitmap.getPixel(address, atX: otherX, y: otherY) }
+                }
+                first.withUnsafeMutableBufferPointer { buffer in
+                    if let address = buffer.baseAddress { bitmap.setPixel(address, atX: otherX, y: otherY) }
+                }
+                second.withUnsafeMutableBufferPointer { buffer in
+                    if let address = buffer.baseAddress { bitmap.setPixel(address, atX: x, y: y) }
+                }
+            }
+        }
+        return true
+    }
+
     private func markLayerStackChanged() {
         finishLayerOpacityAdjustment()
         layerStackStateToken = UUID()
@@ -581,7 +667,7 @@ final class EditableImage {
             switch oldest {
             case .layerAddition, .layerDeletion:
                 break
-            case .layerOpacity:
+            case .layerOpacity, .layerFlip:
                 break
             case let .layerEdit(layerID):
                 let layer = (layers + detachedHistoryLayers()).first(where: { $0.id == layerID })
@@ -1490,6 +1576,15 @@ final class EditableImage {
             invalidateCompositeCache()
             revision += 1
             succeeded = true
+        case let .layerFlip(layerID, horizontally, beforeToken, _):
+            guard let layer = layers.first(where: { $0.id == layerID }),
+                  Self.flip(layer.bitmap, horizontally: horizontally) else { return false }
+            layer.state.committedStateToken = beforeToken
+            refreshImageWrapper(for: layer)
+            invalidateCompositeCache()
+            if layer.id != activeLayer.id { layer.state.revision += 1 }
+            revision += 1
+            succeeded = true
         case let .layerAddition(layer, _, previousActiveID, beforeStackToken, _):
             guard let index = layers.firstIndex(where: { $0.id == layer.id }),
                   let previousIndex = layers.firstIndex(where: { $0.id == previousActiveID }) else { return false }
@@ -1583,6 +1678,15 @@ final class EditableImage {
             layer.opacity = after
             layerStackStateToken = afterToken
             invalidateCompositeCache()
+            revision += 1
+            succeeded = true
+        case let .layerFlip(layerID, horizontally, _, afterToken):
+            guard let layer = layers.first(where: { $0.id == layerID }),
+                  Self.flip(layer.bitmap, horizontally: horizontally) else { return false }
+            layer.state.committedStateToken = afterToken
+            refreshImageWrapper(for: layer)
+            invalidateCompositeCache()
+            if layer.id != activeLayer.id { layer.state.revision += 1 }
             revision += 1
             succeeded = true
         case let .layerAddition(layer, index, _, _, afterStackToken):

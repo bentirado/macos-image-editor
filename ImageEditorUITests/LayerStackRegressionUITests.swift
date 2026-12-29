@@ -84,6 +84,39 @@ final class LayerStackRegressionUITests: XCTestCase {
         let opacitySlider = app.sliders["layer-opacity-slider"]
         XCTAssertTrue(opacitySlider.waitForExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["layer-opacity-value"].label, "100%")
+        XCTAssertTrue(app.buttons["Flip Horizontal"].exists)
+        XCTAssertTrue(app.buttons["Flip Vertical"].exists)
+        XCTAssertEqual(
+            abs(app.buttons["Flip Horizontal"].frame.width - app.buttons["Flip Vertical"].frame.width),
+            0,
+            accuracy: 1,
+            "The two layer flip controls should have matching widths"
+        )
+    }
+
+    /// The Layers menu exposes layer flips and Properties without unrelated transform or import actions.
+    func testLayersMenuContainsFlipAndPropertiesCommands() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = editorCanvasWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let layersMenu = app.menuBars.menuBarItems["Layers"]
+        XCTAssertTrue(layersMenu.waitForExistence(timeout: 3))
+        layersMenu.click()
+
+        XCTAssertTrue(app.menuItems["Flip Horizontal"].exists)
+        XCTAssertTrue(app.menuItems["Flip Vertical"].exists)
+        XCTAssertTrue(app.menuItems["Layer Properties…"].exists)
+        XCTAssertFalse(app.menuItems["Rotate / Zoom Layer…"].exists)
+        XCTAssertFalse(app.menuItems["Import from File…"].exists)
     }
 
     private struct Fixture {

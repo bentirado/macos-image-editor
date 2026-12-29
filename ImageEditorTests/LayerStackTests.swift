@@ -314,6 +314,31 @@ final class LayerStackTests: XCTestCase {
         XCTAssertEqual(layer.opacity, 1, accuracy: 0.0001)
     }
 
+    /// Layer flips target the requested layer and participate in document undo and redo.
+    func testLayerFlipHorizontalAndVerticalAreUndoable() throws {
+        let image = try makeEditableImage(width: 2, height: 2)
+        let background = try XCTUnwrap(image.layers.first)
+        background.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let upper = image.addLayer(name: "Upper")
+        upper.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 0, y: 0)
+        let activeID = image.activeLayerID
+
+        XCTAssertTrue(image.flipLayer(id: background.id, horizontally: true))
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 1, y: 0))
+        XCTAssertEqual(image.activeLayerID, activeID)
+        XCTAssertTrue(image.undoPixelMove())
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 0, y: 0))
+        XCTAssertTrue(image.redoPixelMove())
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 1, y: 0))
+        XCTAssertEqual(try XCTUnwrap(background.bitmap.colorAt(x: 1, y: 0)).alphaComponent, 1, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(upper.bitmap.colorAt(x: 0, y: 0)).alphaComponent, 1, accuracy: 0.01,
+                       "Flipping the background must leave the upper layer untouched")
+
+        XCTAssertTrue(image.flipLayer(id: upper.id, horizontally: false))
+        assertColor(color(red: 0, green: 0, blue: 1), equals: upper.bitmap.colorAt(x: 0, y: 1))
+        XCTAssertEqual(image.activeLayerID, activeID)
+    }
+
     /// Alpha-first RGB pixels retain their channel order and source-over values in a layer composite.
     func testCompositingAlphaFirstPremultipliedRGBPreservesColorsAndAlpha() throws {
         let source = try XCTUnwrap(NSBitmapImageRep(

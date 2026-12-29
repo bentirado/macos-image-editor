@@ -268,6 +268,9 @@ struct ContentView: View {
         .focusedSceneValue(\.colorsVisibility, $colorsWindow.isVisible)
         .focusedSceneValue(\.newCanvasAction, { showsNewCanvasSheet = true })
         .focusedSceneValue(\.resizeCanvasAction, resizeCanvasAction)
+        .focusedSceneValue(\.layerPropertiesAction, {
+            if let editableImage { layerPropertiesID = editableImage.activeLayerID }
+        })
         .focusedSceneValue(\.pixelMoveEditableImage, showsNewCanvasSheet || showsResizeCanvasSheet ? nil : editableImage)
         .focusedSceneValue(\.canvasToolBinding, showsNewCanvasSheet || showsResizeCanvasSheet ? nil : $canvasTool)
         .focusedSceneValue(\.saveAction, { savePNG() })
@@ -967,6 +970,26 @@ private struct LayerPropertiesSheet: View {
                     .accessibilityLabel("Layer Opacity")
                     .accessibilityIdentifier("layer-opacity-slider")
                 }
+
+                GeometryReader { geometry in
+                    let buttonWidth = max(0, (geometry.size.width - 8) / 2)
+                    HStack(spacing: 8) {
+                        Button {
+                            _ = editableImage.flipLayer(id: layerID, horizontally: true)
+                        } label: {
+                            Text("Flip Horizontal").frame(width: buttonWidth - 24, height: 20)
+                        }
+                        .frame(width: buttonWidth)
+                        Button {
+                            _ = editableImage.flipLayer(id: layerID, horizontally: false)
+                        } label: {
+                            Text("Flip Vertical").frame(width: buttonWidth - 24, height: 20)
+                        }
+                        .frame(width: buttonWidth)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .frame(height: 28)
 
                 HStack {
                     Spacer()

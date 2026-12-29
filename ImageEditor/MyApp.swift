@@ -19,6 +19,7 @@ import SwiftUI
             CanvasToolCommands()
             ColorsViewCommands()
             ImageCommands()
+            LayersCommands()
             ClipboardCommands()
             SaveCommands()
         }
@@ -31,6 +32,10 @@ private struct NewCanvasActionKey: FocusedValueKey {
 }
 
 private struct ResizeCanvasActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+private struct LayerPropertiesActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
@@ -74,6 +79,11 @@ extension FocusedValues {
     var resizeCanvasAction: (() -> Void)? {
         get { self[ResizeCanvasActionKey.self] }
         set { self[ResizeCanvasActionKey.self] = newValue }
+    }
+
+    var layerPropertiesAction: (() -> Void)? {
+        get { self[LayerPropertiesActionKey.self] }
+        set { self[LayerPropertiesActionKey.self] = newValue }
     }
 
     var pixelMoveEditableImage: EditableImage? {
@@ -290,6 +300,33 @@ private struct ImageCommands: Commands {
         CommandMenu("Image") {
             Button("Resize Canvas…") { resizeCanvas?() }
                 .disabled(resizeCanvas == nil)
+        }
+    }
+}
+
+/// Provides operations for the currently selected layer.
+private struct LayersCommands: Commands {
+    @FocusedValue(\.pixelMoveEditableImage) private var editableImage
+    @FocusedValue(\.layerPropertiesAction) private var showLayerProperties
+
+    var body: some Commands {
+        CommandMenu("Layers") {
+            Button("Flip Horizontal") {
+                guard let editableImage else { return }
+                _ = editableImage.flipLayer(id: editableImage.activeLayerID, horizontally: true)
+            }
+            .disabled(editableImage == nil)
+
+            Button("Flip Vertical") {
+                guard let editableImage else { return }
+                _ = editableImage.flipLayer(id: editableImage.activeLayerID, horizontally: false)
+            }
+            .disabled(editableImage == nil)
+
+            Divider()
+
+            Button("Layer Properties…") { showLayerProperties?() }
+                .disabled(editableImage == nil || showLayerProperties == nil)
         }
     }
 }
