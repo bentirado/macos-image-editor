@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 
 struct ContentView: View {
     @Binding var newCanvasRequest: UUID?
@@ -26,6 +27,7 @@ struct ContentView: View {
     @State private var selectAllRequest = 0
     @State private var documentError: (title: String, message: String)?
     @State private var layerToRename: UUID?
+    @State private var layerPropertiesID: UUID?
     @State private var layerNameDraft = ""
     @State private var canvasViewport = CanvasViewport(
         canvasWidth: 1,
@@ -172,6 +174,19 @@ struct ContentView: View {
         .sheet(isPresented: $showsResizeCanvasSheet, onDismiss: resizeRequestedCanvas) {
             resizeCanvasSheet
         }
+        .sheet(
+            isPresented: Binding(
+                get: { layerPropertiesID != nil },
+                set: { if !$0 { layerPropertiesID = nil } }
+            )
+        ) {
+            if let editableImage,
+               let layerPropertiesID,
+               editableImage.layers.contains(where: { $0.id == layerPropertiesID }) {
+                LayerPropertiesSheet(editableImage: editableImage, layerID: layerPropertiesID)
+                    .frame(width: 320)
+            }
+        }
         .alert(
             "Save changes before replacing this image?",
             isPresented: Binding(
@@ -259,7 +274,7 @@ struct ContentView: View {
         .focusedSceneValue(\.saveAsAction, { savePNG(isSaveAs: true) })
         .focusedSceneValue(
             \.clipboardEditingActions,
-            showsNewCanvasSheet || showsResizeCanvasSheet || layerToRename != nil ? nil : ClipboardEditingActions(
+            showsNewCanvasSheet || showsResizeCanvasSheet || layerToRename != nil || layerPropertiesID != nil ? nil : ClipboardEditingActions(
                 copy: { copySelectionToClipboard() },
                 cut: { cutSelectionToClipboard() },
                 delete: { deleteSelection() },
@@ -516,6 +531,9 @@ struct ContentView: View {
             .accessibilityLabel("Select \(layer.name)")
             .accessibilityIdentifier("layer-select-\(layer.id.uuidString)")
             .contextMenu {
+                Button("Properties…") {
+                    layerPropertiesID = layer.id
+                }
                 Button("Rename") {
                     layerNameDraft = layer.name
                     layerToRename = layer.id
@@ -897,5 +915,135 @@ private struct GradientToolbar: View {
         .accessibilityLabel("Gradient Mode")
         .accessibilityIdentifier("gradient-mode-picker")
         .frame(width: 120)
+    }
+}
+
+/// Edits compositing properties for one layer without selecting it for pixel operations.
+private struct LayerPropertiesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let editableImage: EditableImage
+    let layerID: UUID
+    @State private var opacityPreview: LayerOpacityPreview
+
+    init(editableImage: EditableImage, layerID: UUID) {
+        self.editableImage = editableImage
+        self.layerID = layerID
+        let opacity = editableImage.layers.first(where: { $0.id == layerID })?.opacity ?? 1
+        _opacityPreview = State(initialValue: LayerOpacityPreview(
+            editableImage: editableImage,
+            layerID: layerID,
+            opacity: opacity
+        ))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let layer = editableImage.layers.first(where: { $0.id == layerID }) {
+                Text(layer.name)
+                    .font(.headline)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Opacity")
+                        Spacer()
+                        LayerOpacityValueLabel(value: opacityPreview.percentageLabel)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { opacityPreview.opacity },
+                            set: { opacityPreview.update(to: $0) }
+                        ),
+                        in: 0...1,
+                        onEditingChanged: { isEditing in
+                            if isEditing {
+                                editableImage.beginLayerOpacityAdjustment(id: layerID)
+                            } else {
+                                opacityPreview.flush()
+                                editableImage.finishLayerOpacityAdjustment()
+                            }
+                        }
+                    )
+                    .accessibilityLabel("Layer Opacity")
+                    .accessibilityIdentifier("layer-opacity-slider")
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Done") {
+                        finishAdjustment()
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 320)
+        .fixedSize(horizontal: false, vertical: true)
+        .onDisappear(perform: finishAdjustment)
+    }
+
+    private func finishAdjustment() {
+        opacityPreview.flush()
+        editableImage.finishLayerOpacityAdjustment()
+    }
+}
+
+/// Exposes the current percentage as native static text for VoiceOver and UI automation.
+private struct LayerOpacityValueLabel: NSViewRepresentable {
+    let value: String
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(labelWithString: value)
+        field.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        field.textColor = .secondaryLabelColor
+        field.alignment = .right
+        field.setAccessibilityIdentifier("layer-opacity-value")
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        field.stringValue = value
+        field.setAccessibilityLabel(value)
+    }
+}
+
+/// Applies the latest slider value at a bounded rate, while updating the percentage immediately.
+@MainActor
+@Observable
+private final class LayerOpacityPreview {
+    let editableImage: EditableImage
+    let layerID: UUID
+    var opacity: Double
+    var percentageLabel: String { "\(Int((opacity * 100).rounded()))%" }
+
+    @ObservationIgnored private var applyTask: Task<Void, Never>?
+
+    init(editableImage: EditableImage, layerID: UUID, opacity: Double) {
+        self.editableImage = editableImage
+        self.layerID = layerID
+        self.opacity = opacity
+    }
+
+    func update(to value: Double) {
+        opacity = value
+        guard applyTask == nil else { return }
+        applyTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            } catch {
+                return
+            }
+            guard let self else { return }
+            applyTask = nil
+            _ = editableImage.setLayerOpacity(id: layerID, opacity: opacity)
+        }
+    }
+
+    func flush() {
+        applyTask?.cancel()
+        applyTask = nil
+        _ = editableImage.setLayerOpacity(id: layerID, opacity: opacity)
     }
 }

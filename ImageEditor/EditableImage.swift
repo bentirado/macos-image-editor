@@ -25,6 +25,7 @@ final class EditableLayer: Identifiable {
     let id: UUID
     var name: String
     var isVisible: Bool
+    var opacity = 1.0
     fileprivate let state: LayerEditingState
 
     var bitmap: NSBitmapImageRep { state.bitmap }
@@ -84,6 +85,8 @@ final class EditableImage {
                            beforeStackToken: UUID, afterStackToken: UUID)
         case layerDeletion(layer: EditableLayer, index: Int, previousActiveID: UUID,
                            afterActiveID: UUID, beforeStackToken: UUID, afterStackToken: UUID)
+        case layerOpacity(layerID: UUID, before: Double, after: Double,
+                          beforeStackToken: UUID, afterStackToken: UUID)
         case layerEdit(UUID)
         case canvasEdit(UUID)
     }
@@ -95,6 +98,7 @@ final class EditableImage {
     private let undoMemoryLimitInBytes: Int
     private var documentUndo: [DocumentHistoryAction] = []
     private var documentRedo: [DocumentHistoryAction] = []
+    private var layerOpacityAdjustment: (layerID: UUID, beforeOpacity: Double, beforeStackToken: UUID)?
     private var cachedCompositeBitmap: NSBitmapImageRep?
     private var cachedCompositeImage: NSImage?
     private var cachedMoveBackground: (sessionID: UUID, image: NSImage)?
@@ -179,7 +183,7 @@ final class EditableImage {
             switch action {
             case let .layerAddition(added, _, _, _, _): layer = added
             case let .layerDeletion(deleted, _, _, _, _, _): layer = deleted
-            case .layerEdit, .canvasEdit: continue
+            case .layerOpacity, .layerEdit, .canvasEdit: continue
             }
             if !layers.contains(where: { $0.id == layer.id }) { retained[layer.id] = layer }
         }
@@ -189,10 +193,28 @@ final class EditableImage {
     /// Whether the active layer and any floating preview should be visible.
     var activeLayerIsVisible: Bool { activeLayer.isVisible }
 
+    /// Opacity used by canvas paths that draw the active layer separately during previews.
+    var activeLayerOpacity: Double { activeLayer.opacity }
+    private var opacityPreviewCache: (layerID: UUID, revision: Int, opacity: Double, image: NSImage)?
+    var activeLayerOpacityPreviewImage: NSImage {
+        if let cache = opacityPreviewCache, cache.layerID == activeLayer.id,
+           cache.revision == activeLayer.state.revision, cache.opacity == activeLayer.opacity {
+            return cache.image
+        }
+        let rendered = NSImage(size: activeLayerImage.size)
+        rendered.lockFocus()
+        activeLayerImage.draw(in: NSRect(origin: .zero, size: activeLayerImage.size), from: .zero,
+                              operation: .sourceOver, fraction: activeLayer.opacity)
+        rendered.unlockFocus()
+        opacityPreviewCache = (activeLayer.id, activeLayer.state.revision, activeLayer.opacity, rendered)
+        return rendered
+    }
+
     /// Adds a transparent layer directly above the active layer and selects it.
     /// Returns the current active layer when a floating edit cannot be committed.
     @discardableResult
     func addLayer(name: String) -> EditableLayer {
+        finishLayerOpacityAdjustment()
         finishPendingLine()
         guard commitFloatingEditForActiveLayer() else {
             return activeLayer
@@ -234,6 +256,7 @@ final class EditableImage {
     /// Removes a layer unless it is the document's final remaining layer.
     @discardableResult
     func deleteLayer(id: UUID) -> Bool {
+        finishLayerOpacityAdjustment()
         finishPendingLine()
         guard layers.count > 1,
               let index = layers.firstIndex(where: { $0.id == id }) else {
@@ -283,6 +306,7 @@ final class EditableImage {
     /// Moves a layer to a bottom-to-top stack index.
     @discardableResult
     func moveLayer(id: UUID, toIndex destinationIndex: Int) -> Bool {
+        finishLayerOpacityAdjustment()
         finishPendingLine()
         guard let sourceIndex = layers.firstIndex(where: { $0.id == id }),
               layers.indices.contains(destinationIndex) else {
@@ -308,11 +332,57 @@ final class EditableImage {
         return true
     }
 
+    /// Changes a layer's compositing opacity and records the change in document history.
+    @discardableResult
+    func setLayerOpacity(id: UUID, opacity: Double) -> Bool {
+        finishPendingLine()
+        guard opacity.isFinite, let layer = layers.first(where: { $0.id == id }) else { return false }
+        if let adjustment = layerOpacityAdjustment, adjustment.layerID != id {
+            finishLayerOpacityAdjustment()
+        }
+        let value = min(1, max(0, opacity))
+        guard layer.opacity != value else { return true }
+        if layerOpacityAdjustment == nil {
+            layerOpacityAdjustment = (id, layer.opacity, layerStackStateToken)
+        }
+        layer.opacity = value
+        layerStackStateToken = UUID()
+        invalidateCompositeCache()
+        revision += 1
+        return true
+    }
+
+    /// Starts grouping live slider updates into one undoable opacity change.
+    func beginLayerOpacityAdjustment(id: UUID) {
+        finishLayerOpacityAdjustment()
+        guard let layer = layers.first(where: { $0.id == id }) else { return }
+        layerOpacityAdjustment = (id, layer.opacity, layerStackStateToken)
+    }
+
+    /// Records a completed slider adjustment as one document history action.
+    func finishLayerOpacityAdjustment() {
+        guard let adjustment = layerOpacityAdjustment else { return }
+        layerOpacityAdjustment = nil
+        guard let layer = layers.first(where: { $0.id == adjustment.layerID }) else { return }
+        guard layer.opacity != adjustment.beforeOpacity else {
+            layerStackStateToken = adjustment.beforeStackToken
+            return
+        }
+        appendDocumentAction(.layerOpacity(
+            layerID: adjustment.layerID,
+            before: adjustment.beforeOpacity,
+            after: layer.opacity,
+            beforeStackToken: adjustment.beforeStackToken,
+            afterStackToken: layerStackStateToken
+        ))
+    }
+
     /// Selects a layer as the target for pixel operations.
     @discardableResult
     func setActiveLayer(id: UUID) -> Bool {
         guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
         guard index != activeLayerIndex else { return true }
+        finishLayerOpacityAdjustment()
         finishPendingLine()
         guard commitFloatingEditForActiveLayer() else { return false }
         activeLayerIndex = index
@@ -409,7 +479,7 @@ final class EditableImage {
             return nil
         }
         for layer in layers[(activeLayerIndex + 1)...] where layer.isVisible {
-            guard Self.composite(layer.bitmap, over: bitmap) else { return nil }
+            guard Self.composite(layer.bitmap, over: bitmap, opacity: layer.opacity) else { return nil }
         }
         bitmap.size = self.bitmap.size
         let image = NSImage(size: bitmap.size)
@@ -439,7 +509,7 @@ final class EditableImage {
             if let throughLayerIndex, index > throughLayerIndex { break }
             let skippedRectangle = index == activeLayerIndex ? excludedRegion : nil
             let pixels = index == activeLayerIndex ? previewLayer ?? layer.bitmap : layer.bitmap
-            guard Self.composite(pixels, over: composite, skipping: skippedRectangle) else {
+            guard Self.composite(pixels, over: composite, skipping: skippedRectangle, opacity: layer.opacity) else {
                 return nil
             }
         }
@@ -479,6 +549,7 @@ final class EditableImage {
     }
 
     private func markLayerStackChanged() {
+        finishLayerOpacityAdjustment()
         layerStackStateToken = UUID()
         invalidateCompositeCache()
         revision += 1
@@ -486,6 +557,11 @@ final class EditableImage {
 
     /// Keeps the order of edits across layers while their pixel snapshots stay in layer histories.
     private func recordDocumentAction(_ action: DocumentHistoryAction) {
+        finishLayerOpacityAdjustment()
+        appendDocumentAction(action)
+    }
+
+    private func appendDocumentAction(_ action: DocumentHistoryAction) {
         documentRedo.removeAll(keepingCapacity: true)
         for layer in layers + detachedHistoryLayers() { layer.state.pixelMoveHistory.clearRedo() }
         documentUndo.append(action)
@@ -504,6 +580,8 @@ final class EditableImage {
             let oldest = documentUndo.removeFirst()
             switch oldest {
             case .layerAddition, .layerDeletion:
+                break
+            case .layerOpacity:
                 break
             case let .layerEdit(layerID):
                 let layer = (layers + detachedHistoryLayers()).first(where: { $0.id == layerID })
@@ -581,8 +659,11 @@ final class EditableImage {
     private static func composite(
         _ source: NSBitmapImageRep,
         over destination: NSBitmapImageRep,
-        skipping excludedRectangle: PixelRectangle? = nil
+        skipping excludedRectangle: PixelRectangle? = nil,
+        opacity: Double = 1
     ) -> Bool {
+        guard opacity.isFinite else { return false }
+        if opacity <= 0 { return true }
         guard source.pixelsWide == destination.pixelsWide,
               source.pixelsHigh == destination.pixelsHigh,
               destination.samplesPerPixel == 4,
@@ -593,7 +674,8 @@ final class EditableImage {
         if let acceleratedResult = compositeUsingVImage(
             source,
             over: destination,
-            skipping: excludedRectangle
+            skipping: excludedRectangle,
+            opacity: opacity
         ) {
             return acceleratedResult
         }
@@ -607,7 +689,7 @@ final class EditableImage {
                 ? (source.bitmapFormat.isEmpty || source.bitmapFormat == [.alphaNonpremultiplied])
                 : source.bitmapFormat.isEmpty)
         if supportsDirectSamples,
-           compositeDirectRGBSamples(source, over: destination, skipping: excludedRectangle) {
+           compositeDirectRGBSamples(source, over: destination, skipping: excludedRectangle, opacity: opacity) {
             return true
         }
         guard !supportsDirectSamples else {
@@ -617,7 +699,7 @@ final class EditableImage {
               !source.isPlanar,
               (source.colorSpaceName == .deviceRGB || source.colorSpaceName == .calibratedRGB),
               source.samplesPerPixel == (source.hasAlpha ? 4 : 3) else {
-            return compositeUsingColorConversion(source, over: destination, skipping: excludedRectangle)
+            return compositeUsingColorConversion(source, over: destination, skipping: excludedRectangle, opacity: opacity)
         }
 
         let sourceSamplesPerPixel = source.samplesPerPixel
@@ -648,9 +730,10 @@ final class EditableImage {
                         source.getPixel(sourcePixel, atX: x, y: y)
                         destination.getPixel(destinationPixel, atX: x, y: y)
 
-                        let sourceAlpha = sourceAlphaIndex >= 0
+                        let rawSourceAlpha = sourceAlphaIndex >= 0
                             ? Double(sourcePixel[sourceAlphaIndex]) / sourceMaximum
                             : 1
+                        let sourceAlpha = rawSourceAlpha * opacity
                         guard sourceAlpha > 0 else { continue }
 
                         let destinationAlpha = Double(destinationPixel[3]) / sourceMaximum
@@ -658,8 +741,8 @@ final class EditableImage {
                         guard outputAlpha > 0 else { continue }
                         for channel in 0..<3 {
                             var sourceComponent = Double(sourcePixel[sourceColorStart + channel]) / sourceMaximum
-                            if sourcePremultiplied, sourceAlpha > 0 {
-                                sourceComponent = min(sourceComponent / sourceAlpha, 1)
+                            if sourcePremultiplied, rawSourceAlpha > 0 {
+                                sourceComponent = min(sourceComponent / rawSourceAlpha, 1)
                             }
                             let destinationComponent = Double(destinationPixel[channel]) / sourceMaximum
                             let outputComponent = (
@@ -681,7 +764,8 @@ final class EditableImage {
     private static func compositeUsingVImage(
         _ source: NSBitmapImageRep,
         over destination: NSBitmapImageRep,
-        skipping excludedRectangle: PixelRectangle?
+        skipping excludedRectangle: PixelRectangle?,
+        opacity: Double
     ) -> Bool? {
         guard source.bitsPerSample == 8,
               !source.isPlanar,
@@ -816,6 +900,16 @@ final class EditableImage {
                         }
                     }
 
+                    if opacity < 1 {
+                        for row in 0..<rows {
+                            let output = sourceScratchBytes.advanced(by: row * scratchRowBytes)
+                            for x in 0..<width {
+                                let alphaIndex = x * 4
+                                output[alphaIndex] = UInt8((Double(output[alphaIndex]) * opacity).rounded())
+                            }
+                        }
+                    }
+
                     let destinationConverted = destinationToARGB.withUnsafeBufferPointer { map -> Bool in
                         guard let mapAddress = map.baseAddress else { return false }
                         return vImagePermuteChannels_ARGB8888(
@@ -855,7 +949,8 @@ final class EditableImage {
     private static func compositeDirectRGBSamples(
         _ source: NSBitmapImageRep,
         over destination: NSBitmapImageRep,
-        skipping excludedRectangle: PixelRectangle?
+        skipping excludedRectangle: PixelRectangle?,
+        opacity: Double
     ) -> Bool {
         guard let sourceData = source.bitmapData,
               let destinationData = destination.bitmapData,
@@ -890,9 +985,10 @@ final class EditableImage {
 
                     let sourceIndex = x * sourcePixelStride
                     let destinationIndex = x * 4
-                    let sourceAlpha = sourceAlphaIndex >= 0
+                    let rawSourceAlpha = sourceAlphaIndex >= 0
                         ? Int(sourceRow[sourceIndex + sourceAlphaIndex])
                         : 255
+                    let sourceAlpha = Int((Double(rawSourceAlpha) * opacity).rounded())
                     guard sourceAlpha > 0 else { continue }
 
                     if sourceAlpha == 255 {
@@ -928,7 +1024,8 @@ final class EditableImage {
     private static func compositeUsingColorConversion(
         _ source: NSBitmapImageRep,
         over destination: NSBitmapImageRep,
-        skipping excludedRectangle: PixelRectangle?
+        skipping excludedRectangle: PixelRectangle?,
+        opacity: Double
     ) -> Bool {
         for y in 0..<source.pixelsHigh {
             for x in 0..<source.pixelsWide {
@@ -940,7 +1037,7 @@ final class EditableImage {
                 guard let sourceColor = source.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
                     return false
                 }
-                let sourceAlpha = sourceColor.alphaComponent
+                let sourceAlpha = sourceColor.alphaComponent * opacity
                 guard sourceAlpha > 0 else { continue }
                 guard let destinationColor = destination.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
                     return false
@@ -1367,6 +1464,7 @@ final class EditableImage {
     /// Undoes the latest committed pixel move, or cancels a floating preview first.
     @discardableResult
     func undoPixelMove() -> Bool {
+        finishLayerOpacityAdjustment()
         finishPendingLine()
         if floatingPixelPaste != nil {
             floatingPixelPaste = nil
@@ -1385,6 +1483,13 @@ final class EditableImage {
         guard let action = documentUndo.last else { return false }
         let succeeded: Bool
         switch action {
+        case let .layerOpacity(layerID, before, _, beforeToken, _):
+            guard let layer = layers.first(where: { $0.id == layerID }) else { return false }
+            layer.opacity = before
+            layerStackStateToken = beforeToken
+            invalidateCompositeCache()
+            revision += 1
+            succeeded = true
         case let .layerAddition(layer, _, previousActiveID, beforeStackToken, _):
             guard let index = layers.firstIndex(where: { $0.id == layer.id }),
                   let previousIndex = layers.firstIndex(where: { $0.id == previousActiveID }) else { return false }
@@ -1467,11 +1572,19 @@ final class EditableImage {
     /// Redoes the latest undone pixel move unless a floating preview is active.
     @discardableResult
     func redoPixelMove() -> Bool {
+        finishLayerOpacityAdjustment()
         finishPendingLine()
         guard floatingPixelMove == nil, floatingPixelPaste == nil,
               let action = documentRedo.last else { return false }
         let succeeded: Bool
         switch action {
+        case let .layerOpacity(layerID, _, after, _, afterToken):
+            guard let layer = layers.first(where: { $0.id == layerID }) else { return false }
+            layer.opacity = after
+            layerStackStateToken = afterToken
+            invalidateCompositeCache()
+            revision += 1
+            succeeded = true
         case let .layerAddition(layer, index, _, _, afterStackToken):
             guard layers.indices.contains(index - 1),
                   !layers.contains(where: { $0.id == layer.id }) else { return false }
@@ -3301,7 +3414,7 @@ extension EditableImage {
                !applyGradientPreview(to: scaled, from: start, to: end, kind: kind, mode: mode,
                                      primary: primary, secondary: secondary, selection: selection,
                                      reversed: reversed, factor: factor) { return nil }
-            guard Self.composite(scaled, over: composite) else { return nil }
+            guard Self.composite(scaled, over: composite, opacity: layers[index].opacity) else { return nil }
         }
         composite.size = NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
         let image = NSImage(size: composite.size)

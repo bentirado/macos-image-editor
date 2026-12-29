@@ -236,6 +236,84 @@ final class LayerStackTests: XCTestCase {
         )
     }
 
+    /// Layer opacity defaults to full strength and changes the visible composite without changing source pixels.
+    func testLayerOpacityChangesCompositeAndPreservesLayerPixels() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let baseLayer = try XCTUnwrap(editableImage.layers.first)
+        baseLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let overlay = editableImage.addLayer(name: "Blue")
+        overlay.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 0, y: 0)
+        let sourceSamples = try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: overlay.bitmap))
+
+        XCTAssertEqual(overlay.opacity, 1, accuracy: 0.0001)
+        XCTAssertTrue(editableImage.setLayerOpacity(id: overlay.id, opacity: 0.5))
+
+        let composite = try XCTUnwrap(editableImage.compositedBitmap())
+        assertColor(color(red: 0.5, green: 0, blue: 0.5), equals: composite.colorAt(x: 0, y: 0))
+        XCTAssertEqual(try XCTUnwrap(pixelSamples(atX: 0, y: 0, in: overlay.bitmap)), sourceSamples)
+    }
+
+    /// Opacity changes are undoable and redoable as layer-stack edits.
+    func testLayerOpacityParticipatesInUndoAndRedo() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let layer = try XCTUnwrap(editableImage.layers.first)
+
+        XCTAssertTrue(editableImage.setLayerOpacity(id: layer.id, opacity: 0.35))
+        XCTAssertEqual(layer.opacity, 0.35, accuracy: 0.0001)
+        XCTAssertTrue(editableImage.undoPixelMove())
+        XCTAssertEqual(layer.opacity, 1, accuracy: 0.0001)
+        XCTAssertTrue(editableImage.redoPixelMove())
+        XCTAssertEqual(layer.opacity, 0.35, accuracy: 0.0001)
+    }
+
+    /// Reordering finishes a live opacity change, which remains undoable after the stack move.
+    func testReorderingLayerFinishesLiveOpacityAdjustment() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        let upperLayer = editableImage.addLayer(name: "Upper")
+
+        editableImage.beginLayerOpacityAdjustment(id: upperLayer.id)
+        XCTAssertTrue(editableImage.setLayerOpacity(id: upperLayer.id, opacity: 0.4))
+        XCTAssertTrue(editableImage.moveLayer(id: upperLayer.id, toIndex: 0))
+        XCTAssertEqual(editableImage.layers.map(\.id), [upperLayer.id, lowerLayer.id])
+
+        XCTAssertTrue(editableImage.undoPixelMove(), "Undo should restore the opacity")
+        XCTAssertEqual(upperLayer.opacity, 1, accuracy: 0.0001)
+        XCTAssertEqual(editableImage.layers.map(\.id), [upperLayer.id, lowerLayer.id])
+
+        XCTAssertTrue(editableImage.redoPixelMove(), "Redo should restore the opacity")
+        XCTAssertEqual(upperLayer.opacity, 0.4, accuracy: 0.0001)
+        XCTAssertEqual(editableImage.layers.map(\.id), [upperLayer.id, lowerLayer.id])
+    }
+
+    /// Editing opacity on an inactive layer preserves the active target and updates compositing.
+    func testChangingInactiveLayerOpacityPreservesActiveLayerAndUpdatesComposite() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let lowerLayer = try XCTUnwrap(editableImage.layers.first)
+        lowerLayer.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let upperLayer = editableImage.addLayer(name: "Upper")
+        upperLayer.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 0, y: 0)
+        XCTAssertTrue(editableImage.setActiveLayer(id: lowerLayer.id))
+
+        XCTAssertTrue(editableImage.setLayerOpacity(id: upperLayer.id, opacity: 0.5))
+
+        XCTAssertEqual(editableImage.activeLayerID, lowerLayer.id)
+        assertColor(color(red: 0.5, green: 0, blue: 0.5), equals: try XCTUnwrap(editableImage.compositedBitmap()).colorAt(x: 0, y: 0))
+    }
+
+    /// Invalid opacity inputs are safely clamped or rejected without changing a layer to a non-finite value.
+    func testLayerOpacityRejectsNonfiniteAndClampsFiniteValues() throws {
+        let editableImage = try makeEditableImage(width: 1, height: 1)
+        let layer = try XCTUnwrap(editableImage.layers.first)
+
+        XCTAssertFalse(editableImage.setLayerOpacity(id: layer.id, opacity: .nan))
+        XCTAssertEqual(layer.opacity, 1, accuracy: 0.0001)
+        XCTAssertTrue(editableImage.setLayerOpacity(id: layer.id, opacity: -0.5))
+        XCTAssertEqual(layer.opacity, 0, accuracy: 0.0001)
+        XCTAssertTrue(editableImage.setLayerOpacity(id: layer.id, opacity: 1.5))
+        XCTAssertEqual(layer.opacity, 1, accuracy: 0.0001)
+    }
+
     /// Alpha-first RGB pixels retain their channel order and source-over values in a layer composite.
     func testCompositingAlphaFirstPremultipliedRGBPreservesColorsAndAlpha() throws {
         let source = try XCTUnwrap(NSBitmapImageRep(

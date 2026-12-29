@@ -1954,7 +1954,12 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
 
         exclude(move.sourceRectangle)
         // Floating pixels blend over the destination, including transparent samples.
-        editableImage?.activeLayerImage.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1)
+        editableImage?.activeLayerOpacityPreviewImage.draw(
+            in: imageRect,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1
+        )
     }
 
     /// Draws the original while resizing, then displays the destination samples at canvas zoom.
@@ -1975,7 +1980,7 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
             in: canvasRect(for: session.destinationRectangle, using: geometry),
             from: .zero,
             operation: .sourceOver,
-            fraction: 1
+            fraction: editableImage?.activeLayerOpacity ?? 1
         )
     }
 

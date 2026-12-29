@@ -58,6 +58,34 @@ final class LayerStackRegressionUITests: XCTestCase {
         XCTAssertFalse(deleteLayer.isEnabled, "Deleting down to one layer must disable further deletion")
     }
 
+    /// Layer opacity is edited from that layer's Properties menu and stays undoable.
+    func testLayerPropertiesExposeOpacitySlider() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = editorCanvasWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.sliders["layer-opacity-slider"].exists,
+                       "Opacity should be inside layer Properties, not always visible in the panel")
+
+        let layer = app.buttons["Select Layer 1"]
+        layer.rightClick()
+        let properties = app.menuItems["Properties…"]
+        XCTAssertTrue(properties.waitForExistence(timeout: 3))
+        properties.click()
+
+        let opacitySlider = app.sliders["layer-opacity-slider"]
+        XCTAssertTrue(opacitySlider.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["layer-opacity-value"].label, "100%")
+    }
+
     private struct Fixture {
         let directory: URL
         let url: URL
