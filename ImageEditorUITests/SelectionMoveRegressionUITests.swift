@@ -107,6 +107,70 @@ final class SelectionMoveRegressionUITests: XCTestCase {
         try assertNoRedPixels(on: canvas, at: [(135, 155)])
     }
 
+    /// Escape clears a regular selection outline without changing the selected pixels.
+    func testEscapeClearsSelectionOutlineAndKeepsPixels() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        let window = editorCanvasWindow(in: app)
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        assertSelection("x=20,y=40,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (128, 128))
+
+        canvas.typeKey(.escape, modifierFlags: [])
+
+        assertSelection("No selection", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (128, 128))
+    }
+
+    /// Escape commits a floating pixel move, clears its outline, and leaves the move undoable.
+    func testEscapeCommitsFloatingMoveAndUndoRestoresSource() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        let window = editorCanvasWindow(in: app)
+        if !window.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Window"].click()
+        }
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+
+        dragImagePoint(20, 40, to: 50, 70, in: canvas, window: window)
+        app.buttons["Move Pixels"].click()
+        dragImagePoint(35, 55, to: 135, 155, in: canvas, window: window)
+        assertSelection("x=120,y=140,width=30,height=30", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (135, 155), absentAt: (35, 55))
+
+        canvas.typeKey(.escape, modifierFlags: [])
+
+        assertSelection("No selection", on: canvas)
+        try assertRedPixels(on: canvas, presentAt: (135, 155), absentAt: (35, 55))
+        canvas.typeKey("z", modifierFlags: .command)
+        try assertRedPixels(on: canvas, presentAt: (35, 55), absentAt: (135, 155))
+    }
+
     /// Verifies editing tools flank the canvas opposite Layers and remain usable as buttons.
     func testToolsAppearLeftOfCanvasAndLayersOnRight() throws {
         let fixture = try makeFixture()

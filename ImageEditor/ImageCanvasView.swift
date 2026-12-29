@@ -593,6 +593,17 @@ final class ImageCanvasView: NSView, NSTextViewDelegate {
             needsDisplay = true
             return
         }
+        if event.keyCode == 53, editableImage?.floatingPixelMove != nil {
+            guard editableImage?.commitFloatingPixelMove() == true else { return }
+            clearSelectionAfterCommittingFloatingEdit()
+            needsDisplay = true
+            return
+        }
+        if event.keyCode == 53, selectionManager.selection != nil {
+            clearSelection()
+            needsDisplay = true
+            return
+        }
         if event.keyCode == 49 {
             spacebarIsDown = true
             return
