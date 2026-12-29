@@ -79,19 +79,15 @@ final class LayerStackRegressionUITests: XCTestCase {
         layer.rightClick()
         let properties = app.menuItems["Properties…"]
         XCTAssertTrue(properties.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.menuItems["Flip Horizontal"].exists)
+        XCTAssertTrue(app.menuItems["Flip Vertical"].exists)
         properties.click()
 
         let opacitySlider = app.sliders["layer-opacity-slider"]
         XCTAssertTrue(opacitySlider.waitForExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["layer-opacity-value"].label, "100%")
-        XCTAssertTrue(app.buttons["Flip Horizontal"].exists)
-        XCTAssertTrue(app.buttons["Flip Vertical"].exists)
-        XCTAssertEqual(
-            abs(app.buttons["Flip Horizontal"].frame.width - app.buttons["Flip Vertical"].frame.width),
-            0,
-            accuracy: 1,
-            "The two layer flip controls should have matching widths"
-        )
+        XCTAssertFalse(app.buttons["Flip Horizontal"].exists)
+        XCTAssertFalse(app.buttons["Flip Vertical"].exists)
     }
 
     /// The Layers menu exposes layer flips and Properties without unrelated transform or import actions.

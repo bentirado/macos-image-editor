@@ -534,6 +534,12 @@ struct ContentView: View {
             .accessibilityLabel("Select \(layer.name)")
             .accessibilityIdentifier("layer-select-\(layer.id.uuidString)")
             .contextMenu {
+                Button("Flip Horizontal") {
+                    _ = editableImage.flipLayer(id: layer.id, horizontally: true)
+                }
+                Button("Flip Vertical") {
+                    _ = editableImage.flipLayer(id: layer.id, horizontally: false)
+                }
                 Button("Properties…") {
                     layerPropertiesID = layer.id
                 }
@@ -970,26 +976,6 @@ private struct LayerPropertiesSheet: View {
                     .accessibilityLabel("Layer Opacity")
                     .accessibilityIdentifier("layer-opacity-slider")
                 }
-
-                GeometryReader { geometry in
-                    let buttonWidth = max(0, (geometry.size.width - 8) / 2)
-                    HStack(spacing: 8) {
-                        Button {
-                            _ = editableImage.flipLayer(id: layerID, horizontally: true)
-                        } label: {
-                            Text("Flip Horizontal").frame(width: buttonWidth - 24, height: 20)
-                        }
-                        .frame(width: buttonWidth)
-                        Button {
-                            _ = editableImage.flipLayer(id: layerID, horizontally: false)
-                        } label: {
-                            Text("Flip Vertical").frame(width: buttonWidth - 24, height: 20)
-                        }
-                        .frame(width: buttonWidth)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .frame(height: 28)
 
                 HStack {
                     Spacer()
