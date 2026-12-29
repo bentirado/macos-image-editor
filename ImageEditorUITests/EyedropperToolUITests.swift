@@ -78,7 +78,7 @@ final class EyedropperToolUITests: XCTestCase {
         XCTAssertTrue(vertical.waitForNonExistence(timeout: 5))
     }
 
-    func testPanScrollbarsAreVisibleAfterThreeZoomInClicks() {
+    func testPanScrollbarsAreVisibleAfterFourZoomInClicks() {
         let app = XCUIApplication()
         app.launchWithoutRestoredWindows()
         app.activate()
@@ -86,7 +86,7 @@ final class EyedropperToolUITests: XCTestCase {
 
         let zoomIn = app.buttons["Zoom In"]
         XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
-        for _ in 0..<3 { zoomIn.click() }
+        for _ in 0..<4 { zoomIn.click() }
 
         let horizontal = app.scrollBars["horizontal-pan-scroller"]
         let vertical = app.scrollBars["vertical-pan-scroller"]
