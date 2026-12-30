@@ -14,6 +14,7 @@ struct ShapeToolbar: View {
                 Text("Filled").tag(ShapeMode.filled)
                 Text("Outline + Fill").tag(ShapeMode.outlineAndFill)
             }
+            .pickerStyle(.segmented)
             Stepper("Width: \(Int(settings.width)) px", value: $settings.width, in: 1...100, step: 1)
         }.fixedSize()
     }

@@ -63,9 +63,8 @@ final class EyedropperToolUITests: XCTestCase {
         app.activate()
         defer { app.terminate() }
 
-        let zoomIn = app.buttons["Zoom In"]
+        let zoomIn = waitForZoomInReady(in: app)
         let fit = app.buttons["Fit"]
-        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
         for _ in 0..<4 { zoomIn.click() }
 
         let horizontal = app.scrollBars["horizontal-pan-scroller"]
@@ -84,8 +83,7 @@ final class EyedropperToolUITests: XCTestCase {
         app.activate()
         defer { app.terminate() }
 
-        let zoomIn = app.buttons["Zoom In"]
-        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        let zoomIn = waitForZoomInReady(in: app)
         for _ in 0..<4 { zoomIn.click() }
 
         let horizontal = app.scrollBars["horizontal-pan-scroller"]
@@ -102,8 +100,7 @@ final class EyedropperToolUITests: XCTestCase {
         app.activate()
         defer { app.terminate() }
 
-        let zoomIn = app.buttons["Zoom In"]
-        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        let zoomIn = waitForZoomInReady(in: app)
         for _ in 0..<5 { zoomIn.click() }
 
         let horizontal = app.scrollBars["horizontal-pan-scroller"]
@@ -136,12 +133,11 @@ final class EyedropperToolUITests: XCTestCase {
         app.activate()
         defer { app.terminate() }
 
-        let zoomIn = app.buttons["Zoom In"]
-        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
-        for _ in 0..<30 {
-            guard zoomIn.isEnabled else { break }
-            zoomIn.click()
-        }
+        let zoomIn = waitForZoomInReady(in: app)
+        let oneHundredPercent = app.buttons["100%"]
+        XCTAssertTrue(oneHundredPercent.waitForExistence(timeout: 8))
+        oneHundredPercent.click()
+        for _ in 0..<13 { zoomIn.click() }
 
         let horizontal = app.scrollBars["horizontal-pan-scroller"]
         let vertical = app.scrollBars["vertical-pan-scroller"]
@@ -157,8 +153,7 @@ final class EyedropperToolUITests: XCTestCase {
         app.activate()
         defer { app.terminate() }
 
-        let zoomIn = app.buttons["Zoom In"]
-        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        let zoomIn = waitForZoomInReady(in: app)
         for _ in 0..<5 { zoomIn.click() }
 
         let canvas = app.groups["image-canvas"]
@@ -172,6 +167,18 @@ final class EyedropperToolUITests: XCTestCase {
 
         let updatedValue = try XCTUnwrap(horizontal.value as? NSNumber).doubleValue
         XCTAssertGreaterThan(updatedValue, initialValue)
+    }
+
+    private func waitForZoomInReady(in app: XCUIApplication) -> XCUIElement {
+        let canvas = app.groups["image-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8), app.debugDescription)
+
+        let zoomIn = app.buttons["Zoom In"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 8))
+        let enabled = NSPredicate(format: "isEnabled == true")
+        expectation(for: enabled, evaluatedWith: zoomIn)
+        waitForExpectations(timeout: 8)
+        return zoomIn
     }
 
     /// The shape/color controls expose the transparent swatch without making it indistinguishable from the panel.

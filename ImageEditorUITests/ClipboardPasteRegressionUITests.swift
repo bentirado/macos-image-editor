@@ -78,6 +78,7 @@ final class ClipboardPasteRegressionUITests: XCTestCase {
 
         let crop = app.buttons["Crop to Selection"]
         XCTAssertTrue(crop.isEnabled)
+        XCTAssertTrue(crop.isHittable, "Crop should remain inside the visible tool palette.")
         crop.click()
         assertSelection("No selection", on: canvas)
 

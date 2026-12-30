@@ -327,7 +327,7 @@ struct ContentView: View {
 
     /// Keeps canvas modes together and separates the immediate crop action from them.
     private var toolPalette: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 2) {
             Text("Tools")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -453,8 +453,8 @@ struct ContentView: View {
     /// Gives every palette action the same icon size and click target.
     private func paletteIcon(_ symbol: String) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: 17, weight: .medium))
-            .frame(width: 38, height: 34)
+            .font(.system(size: 16, weight: .medium))
+            .frame(width: 32, height: 28)
             .contentShape(Rectangle())
     }
 
