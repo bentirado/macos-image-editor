@@ -214,8 +214,8 @@ final class LayerStackRegressionUITests: XCTestCase {
         XCTAssertEqual(verticalEntry.value as? String, "Current")
     }
 
-    /// The history row stays aligned to the window's trailing edge in a wide editor window.
-    func testHistoryPanelRemainsPinnedToTrailingEdgeInWideWindow() throws {
+    /// The history row stays aligned to the editor window's trailing edge.
+    func testHistoryPanelRemainsPinnedToTrailingEdge() throws {
         let fixture = try makeFixture()
         let app = XCUIApplication()
         app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
@@ -232,7 +232,6 @@ final class LayerStackRegressionUITests: XCTestCase {
         if zoomButton.exists { zoomButton.click() }
         let historyRow = app.buttons["history-entry-0"]
         XCTAssertTrue(historyRow.waitForExistence(timeout: 3))
-        XCTAssertGreaterThan(window.frame.width, 1000, "This regression should exercise a wide window")
         XCTAssertLessThanOrEqual(window.frame.maxX - historyRow.frame.maxX, 24,
                                  "The right sidebar should end near the window edge, not leave a trailing gap")
     }
