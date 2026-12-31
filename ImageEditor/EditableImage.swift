@@ -19,6 +19,14 @@ struct PixelRectangle: Equatable {
     var maxY: Int { y + height }
 }
 
+/// A labeled, selectable state in the document's undo timeline.
+struct ImageHistoryEntry: Identifiable {
+    let id: Int
+    let title: String
+    let symbol: String
+    let isCurrent: Bool
+}
+
 /// A named raster layer that retains its pixels and pixel-edit history.
 @Observable
 final class EditableLayer: Identifiable {
@@ -89,8 +97,8 @@ final class EditableImage {
                           beforeStackToken: UUID, afterStackToken: UUID)
         case layerFlip(layerID: UUID, horizontally: Bool, beforeStateToken: UUID, afterStateToken: UUID)
         case canvasFlip(horizontally: Bool, beforeStateTokens: [UUID], afterStateTokens: [UUID])
-        case layerEdit(UUID)
-        case canvasEdit(UUID)
+        case layerEdit(UUID, title: String, symbol: String)
+        case canvasEdit(UUID, title: String, symbol: String)
     }
 
     private(set) var layers: [EditableLayer]
@@ -170,6 +178,44 @@ final class EditableImage {
         }
         cachedCompositeImage = image
         return image
+    }
+
+    /// Chronological undo timeline and redo branch, including the opened document state.
+    var historyEntries: [ImageHistoryEntry] {
+        _ = revision
+        let actions = documentUndo + Array(documentRedo.reversed())
+        return [ImageHistoryEntry(id: 0, title: "Opened Image", symbol: "photo", isCurrent: documentUndo.isEmpty)]
+            + actions.enumerated().map { index, action in
+                let descriptor = historyDescriptor(for: action)
+                return ImageHistoryEntry(id: index + 1, title: descriptor.title,
+                                         symbol: descriptor.symbol, isCurrent: index + 1 == documentUndo.count)
+            }
+    }
+
+    /// Moves the current document state to the selected timeline entry using normal undo/redo.
+    @discardableResult
+    func selectHistoryEntry(id: Int) -> Bool {
+        finishLayerOpacityAdjustment()
+        finishPendingLine()
+        guard id >= 0, id <= documentUndo.count + documentRedo.count else { return false }
+        while documentUndo.count > id {
+            guard undoPixelMove() else { return false }
+        }
+        while documentUndo.count < id {
+            guard redoPixelMove() else { return false }
+        }
+        return true
+    }
+
+    private func historyDescriptor(for action: DocumentHistoryAction) -> (title: String, symbol: String) {
+        switch action {
+        case .layerAddition: ("Add Layer", "plus.square")
+        case .layerDeletion: ("Delete Layer", "minus.square")
+        case .layerOpacity: ("Layer Opacity", "circle.lefthalf.filled")
+        case let .layerFlip(_, horizontal, _, _): (horizontal ? "Flip Layer Horizontal" : "Flip Layer Vertical", horizontal ? "arrow.left.and.right" : "arrow.up.and.down")
+        case let .canvasFlip(horizontal, _, _): (horizontal ? "Flip Horizontal" : "Flip Vertical", horizontal ? "arrow.left.and.right" : "arrow.up.and.down")
+        case let .layerEdit(_, title, symbol), let .canvasEdit(_, title, symbol): (title, symbol)
+        }
     }
 
     /// Stable identity of the currently active layer.
@@ -454,6 +500,7 @@ final class EditableImage {
             beforeStackToken: adjustment.beforeStackToken,
             afterStackToken: layerStackStateToken
         ))
+        revision += 1
     }
 
     /// Selects a layer as the target for pixel operations.
@@ -722,7 +769,7 @@ final class EditableImage {
                 break
             case .layerOpacity, .layerFlip, .canvasFlip:
                 break
-            case let .layerEdit(layerID):
+            case let .layerEdit(layerID, _, _):
                 let layer = (layers + detachedHistoryLayers()).first(where: { $0.id == layerID })
                 _ = layer?.state.pixelMoveHistory.discardOldestUndo()
             case .canvasEdit:
@@ -1485,7 +1532,7 @@ final class EditableImage {
             afterStateToken: afterStateToken,
             shape: selection.shape
         )
-        if case .cut? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .cut? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Cut", symbol: "scissors")) }
         committedStateToken = afterStateToken
         publishSelectionRestore(for: rectangle, shape: selection.shape)
         refreshImageWrapper()
@@ -1558,7 +1605,7 @@ final class EditableImage {
             afterStateToken: afterStateToken,
             compressionThresholdInBytes: undoMemoryLimitInBytes
         )
-        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Paste", symbol: "doc.on.clipboard")) }
         committedStateToken = afterStateToken
         floatingPixelPaste = nil
         publishSelectionRestore(for: visible, shape: outlineShape)
@@ -1665,7 +1712,7 @@ final class EditableImage {
             rebalanceUndoMemoryLimits()
             revision += 1
             succeeded = true
-        case let .layerEdit(layerID), let .canvasEdit(layerID):
+        case let .layerEdit(layerID, _, _), let .canvasEdit(layerID, _, _):
             guard selectHistoryLayer(id: layerID) else { return false }
             succeeded = undoCurrentHistoryEntry()
         }
@@ -1770,7 +1817,7 @@ final class EditableImage {
             rebalanceUndoMemoryLimits()
             revision += 1
             succeeded = true
-        case let .layerEdit(layerID), let .canvasEdit(layerID):
+        case let .layerEdit(layerID, _, _), let .canvasEdit(layerID, _, _):
             guard selectHistoryLayer(id: layerID) else { return false }
             succeeded = redoCurrentHistoryEntry()
         }
@@ -1961,7 +2008,7 @@ final class EditableImage {
             layer.state.committedStateToken = record.afterStateToken
             refreshImageWrapper(for: layer)
         }
-        recordDocumentAction(.canvasEdit(activeLayer.id))
+        recordDocumentAction(.canvasEdit(activeLayer.id, title: "Resize Canvas", symbol: "arrow.up.left.and.arrow.down.right"))
         publishSelectionClear()
         invalidateCompositeCache()
         revision += 1
@@ -2078,7 +2125,7 @@ final class EditableImage {
             layer.state.committedStateToken = record.afterStateToken
             refreshImageWrapper(for: layer)
         }
-        recordDocumentAction(.canvasEdit(activeLayer.id))
+        recordDocumentAction(.canvasEdit(activeLayer.id, title: "Expand Canvas", symbol: "arrow.up.left.and.arrow.down.right"))
         invalidateCompositeCache()
         revision += 1
         return true
@@ -2220,7 +2267,7 @@ final class EditableImage {
             state.committedStateToken = afterStateToken
             refreshImageWrapper(for: layer)
         }
-        recordDocumentAction(.canvasEdit(activeLayer.id))
+        recordDocumentAction(.canvasEdit(activeLayer.id, title: "Crop Canvas", symbol: "crop"))
         publishSelectionClear()
         invalidateCompositeCache()
         revision += 1
@@ -3539,7 +3586,7 @@ final class EditableImage {
             beforeStateToken: beforeStateToken,
             afterStateToken: afterStateToken
         )
-        if case .move? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .move? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Move Pixels", symbol: "arrow.up.left.and.arrow.down.right")) }
 
         if visible != destination {
             publishSelectionClear()
@@ -3698,7 +3745,7 @@ extension EditableImage {
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after,
                                      compressionThresholdInBytes: undoMemoryLimitInBytes)
-        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Gradient", symbol: "paintpalette")) }
         committedStateToken = after
         refreshImageWrapper()
         revision += 1
@@ -3757,7 +3804,7 @@ extension EditableImage {
         let before = committedStateToken, after = UUID()
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after)
-        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Erase", symbol: "eraser")) }
         committedStateToken = after
         refreshImageWrapper()
         revision += 1
@@ -3835,7 +3882,11 @@ extension EditableImage {
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after,
                                      compressionThresholdInBytes: undoMemoryLimitInBytes)
-        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .paste? = pixelMoveHistory.nextUndo {
+            let title = shape != nil ? "Shape" : line != nil ? "Line" : pencil ? "Pencil" : "Paintbrush"
+            let symbol = shape != nil ? "square.on.circle" : line != nil ? "line.diagonal" : pencil ? "pencil" : "paintbrush"
+            recordDocumentAction(.layerEdit(activeLayer.id, title: title, symbol: symbol))
+        }
         committedStateToken = after
         refreshImageWrapper()
         revision += 1
@@ -3899,7 +3950,7 @@ extension EditableImage {
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after,
                                      compressionThresholdInBytes: undoMemoryLimitInBytes)
-        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Text", symbol: "textformat")) }
         committedStateToken = after
         refreshImageWrapper()
         revision += 1
@@ -4023,7 +4074,7 @@ extension EditableImage {
         pixelMoveHistory.recordPaste(rectangle: rect, pastedPixels: output, previousDestinationPixels: previous,
                                      beforeStateToken: before, afterStateToken: after,
                                      compressionThresholdInBytes: undoMemoryLimitInBytes)
-        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id)) }
+        if case .paste? = pixelMoveHistory.nextUndo { recordDocumentAction(.layerEdit(activeLayer.id, title: "Fill", symbol: "drop.fill")) }
         committedStateToken = after
         refreshImageWrapper()
         revision += 1

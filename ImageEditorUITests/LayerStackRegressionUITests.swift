@@ -137,6 +137,106 @@ final class LayerStackRegressionUITests: XCTestCase {
         XCTAssertTrue(app.menuItems["Resize Canvas…"].exists)
     }
 
+    /// History appears below Layers and shows an icon and label for each state.
+    func testHistoryPanelShowsInitialAndCanvasFlipEntries() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        XCTAssertTrue(editorCanvasWindow(in: app).waitForExistence(timeout: 5), app.debugDescription)
+        let layersHeading = app.staticTexts["Layers"]
+        let historyHeading = app.staticTexts["History"]
+        XCTAssertTrue(historyHeading.waitForExistence(timeout: 3))
+        XCTAssertLessThan(layersHeading.frame.minY, historyHeading.frame.minY)
+
+        let initialEntry = app.buttons["history-entry-0"]
+        XCTAssertTrue(initialEntry.exists)
+        XCTAssertEqual(initialEntry.label, "History: Opened Image")
+        XCTAssertEqual(initialEntry.value as? String, "Current")
+
+        let imageMenu = app.menuBars.menuBarItems["Image"]
+        imageMenu.click()
+        let horizontalCommand = imageMenu.menus.menuItems["Flip Horizontal"]
+        XCTAssertTrue(horizontalCommand.waitForExistence(timeout: 3))
+        horizontalCommand.click()
+        let flipEntry = app.buttons["history-entry-1"]
+        XCTAssertTrue(flipEntry.waitForExistence(timeout: 3))
+        XCTAssertEqual(flipEntry.label, "History: Flip Horizontal")
+        XCTAssertNotEqual(flipEntry.label, "Flip Horizontal",
+                          "The history row must have a distinct accessible name from the Image menu command")
+        XCTAssertEqual(flipEntry.value as? String, "Current")
+        XCTAssertEqual(initialEntry.value as? String, "Not current")
+    }
+
+    /// Selecting a past history state updates the current marker and branches later edits from it.
+    func testSelectingHistoryEntryJumpsAndDropsFutureEntriesAfterNewEdit() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        XCTAssertTrue(editorCanvasWindow(in: app).waitForExistence(timeout: 5), app.debugDescription)
+        let imageMenu = app.menuBars.menuBarItems["Image"]
+        imageMenu.click()
+        let horizontalCommand = imageMenu.menus.menuItems["Flip Horizontal"]
+        XCTAssertTrue(horizontalCommand.waitForExistence(timeout: 3))
+        horizontalCommand.click()
+
+        let initialEntry = app.buttons["history-entry-0"]
+        let horizontalEntry = app.buttons["history-entry-1"]
+        XCTAssertTrue(horizontalEntry.waitForExistence(timeout: 3))
+        XCTAssertEqual(horizontalEntry.label, "History: Flip Horizontal")
+        XCTAssertEqual(horizontalEntry.value as? String, "Current")
+
+        initialEntry.click()
+        XCTAssertEqual(initialEntry.value as? String, "Current")
+        XCTAssertEqual(horizontalEntry.value as? String, "Not current")
+
+        imageMenu.click()
+        imageMenu.menus.menuItems["Flip Vertical"].click()
+        let verticalEntry = app.buttons["history-entry-1"]
+        XCTAssertTrue(verticalEntry.waitForExistence(timeout: 3))
+        XCTAssertEqual(verticalEntry.label, "History: Flip Vertical")
+        XCTAssertFalse(app.buttons["history-entry-2"].exists,
+                       "Editing from a past state should discard the former future")
+        XCTAssertEqual(initialEntry.value as? String, "Not current")
+        XCTAssertEqual(verticalEntry.value as? String, "Current")
+    }
+
+    /// The history row stays aligned to the window's trailing edge in a wide editor window.
+    func testHistoryPanelRemainsPinnedToTrailingEdgeInWideWindow() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        let window = editorCanvasWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 5), app.debugDescription)
+        let zoomButton = window.buttons["Zoom"]
+        if zoomButton.exists { zoomButton.click() }
+        let historyRow = app.buttons["history-entry-0"]
+        XCTAssertTrue(historyRow.waitForExistence(timeout: 3))
+        XCTAssertGreaterThan(window.frame.width, 1000, "This regression should exercise a wide window")
+        XCTAssertLessThanOrEqual(window.frame.maxX - historyRow.frame.maxX, 24,
+                                 "The right sidebar should end near the window edge, not leave a trailing gap")
+    }
+
     private struct Fixture {
         let directory: URL
         let url: URL

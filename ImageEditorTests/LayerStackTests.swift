@@ -283,6 +283,68 @@ final class LayerStackTests: XCTestCase {
         XCTAssertEqual(layer.opacity, 0.35, accuracy: 0.0001)
     }
 
+    /// History entries expose a labeled, symbol-backed timeline and move the current marker on selection.
+    func testHistoryEntriesDescribeCanvasFlipAndTrackCurrentState() throws {
+        let image = try makeEditableImage(width: 2, height: 1)
+
+        var entries = image.historyEntries
+        XCTAssertEqual(entries.map(\.title), ["Opened Image"])
+        XCTAssertEqual(entries.map(\.symbol), ["photo"])
+        XCTAssertTrue(entries[0].isCurrent)
+
+        XCTAssertTrue(image.flipCanvas(horizontally: true))
+        entries = image.historyEntries
+        XCTAssertEqual(entries.map(\.title), ["Opened Image", "Flip Horizontal"])
+        XCTAssertEqual(entries.map(\.symbol), ["photo", "arrow.left.and.right"])
+        XCTAssertFalse(entries[0].isCurrent)
+        XCTAssertTrue(entries[1].isCurrent)
+
+        XCTAssertTrue(image.selectHistoryEntry(id: entries[0].id))
+        entries = image.historyEntries
+        XCTAssertTrue(entries[0].isCurrent)
+        XCTAssertFalse(entries[1].isCurrent)
+    }
+
+    /// Repeated live opacity updates appear as one history action after the adjustment finishes.
+    func testHistoryEntriesGroupLiveOpacityAdjustmentIntoOneAction() throws {
+        let image = try makeEditableImage(width: 1, height: 1)
+        let layer = try XCTUnwrap(image.layers.first)
+
+        image.beginLayerOpacityAdjustment(id: layer.id)
+        XCTAssertTrue(image.setLayerOpacity(id: layer.id, opacity: 0.8))
+        XCTAssertTrue(image.setLayerOpacity(id: layer.id, opacity: 0.6))
+        XCTAssertTrue(image.setLayerOpacity(id: layer.id, opacity: 0.4))
+        image.finishLayerOpacityAdjustment()
+
+        let entries = image.historyEntries
+        XCTAssertEqual(entries.map(\.title), ["Opened Image", "Layer Opacity"])
+        XCTAssertEqual(entries.map(\.symbol), ["photo", "circle.lefthalf.filled"])
+        XCTAssertFalse(entries[0].isCurrent)
+        XCTAssertTrue(entries[1].isCurrent)
+    }
+
+    /// History selection rejects invalid IDs and jumps across multiple undo and redo steps.
+    func testHistorySelectionRejectsInvalidIDsAndJumpsAcrossMultipleSteps() throws {
+        let image = try makeEditableImage(width: 2, height: 1)
+        let layer = try XCTUnwrap(image.layers.first)
+        let secondLayer = image.addLayer(name: "Overlay")
+        XCTAssertTrue(image.setLayerOpacity(id: secondLayer.id, opacity: 0.5))
+        XCTAssertTrue(image.flipCanvas(horizontally: true))
+        XCTAssertTrue(image.flipLayer(id: layer.id, horizontally: false))
+
+        XCTAssertFalse(image.selectHistoryEntry(id: -1))
+        XCTAssertFalse(image.selectHistoryEntry(id: 99))
+        XCTAssertEqual(image.historyEntries.filter(\.isCurrent).map(\.title), ["Flip Layer Vertical"])
+
+        XCTAssertTrue(image.selectHistoryEntry(id: 1), "Jumping backward should undo several newer actions")
+        XCTAssertEqual(image.historyEntries.filter(\.isCurrent).map(\.title), ["Add Layer"])
+        XCTAssertEqual(secondLayer.opacity, 1, accuracy: 0.0001)
+
+        XCTAssertTrue(image.selectHistoryEntry(id: 3), "Jumping forward should redo multiple actions")
+        XCTAssertEqual(image.historyEntries.filter(\.isCurrent).map(\.title), ["Flip Horizontal"])
+        XCTAssertEqual(secondLayer.opacity, 0.5, accuracy: 0.0001)
+    }
+
     /// Reordering finishes a live opacity change, which remains undoable after the stack move.
     func testReorderingLayerFinishesLiveOpacityAdjustment() throws {
         let editableImage = try makeEditableImage(width: 1, height: 1)

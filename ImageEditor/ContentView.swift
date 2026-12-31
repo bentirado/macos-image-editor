@@ -159,7 +159,13 @@ struct ContentView: View {
                     .zIndex(0)
 
                 Divider()
-                layersPanel
+                VStack(spacing: 0) {
+                    layersPanel
+                    Divider()
+                    historyPanel
+                }
+                .frame(width: 220, alignment: .topLeading)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -503,6 +509,52 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+        }
+        .padding(12)
+        .frame(width: 220)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.55))
+    }
+
+    private var historyPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("History")
+                .font(.headline)
+            if let editableImage {
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(editableImage.historyEntries) { entry in
+                            Button {
+                                _ = editableImage.selectHistoryEntry(id: entry.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: entry.symbol)
+                                        .frame(width: 18)
+                                        .accessibilityLabel("History action icon")
+                                        .accessibilityIdentifier("history-icon-\(entry.id)")
+                                    Text(entry.title)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if entry.isCurrent { Image(systemName: "checkmark") }
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                                .background(entry.isCurrent ? Color.accentColor.opacity(0.16) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("History: \(entry.title)")
+                            .accessibilityIdentifier("history-entry-\(entry.id)")
+                            .accessibilityValue(entry.isCurrent ? "Current" : "Not current")
+                        }
+                    }
+                }
+            } else {
+                Text("Open an image to view its history.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer(minLength: 0)
         }
         .padding(12)
