@@ -115,6 +115,28 @@ final class LayerStackRegressionUITests: XCTestCase {
         XCTAssertFalse(app.menuItems["Import from File…"].exists)
     }
 
+    /// The Image menu exposes whole-canvas flips alongside canvas sizing.
+    func testImageMenuContainsCanvasFlipCommands() throws {
+        let fixture = try makeFixture()
+        let app = XCUIApplication()
+        app.launchEnvironment["IMAGE_EDITOR_UI_TEST_IMAGE_PATH"] = fixture.url.path
+        app.launchWithoutRestoredWindows()
+        app.activate()
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+
+        XCTAssertTrue(editorCanvasWindow(in: app).waitForExistence(timeout: 5), app.debugDescription)
+        let imageMenu = app.menuBars.menuBarItems["Image"]
+        XCTAssertTrue(imageMenu.waitForExistence(timeout: 3))
+        imageMenu.click()
+
+        XCTAssertTrue(app.menuItems["Flip Horizontal"].exists)
+        XCTAssertTrue(app.menuItems["Flip Vertical"].exists)
+        XCTAssertTrue(app.menuItems["Resize Canvas…"].exists)
+    }
+
     private struct Fixture {
         let directory: URL
         let url: URL

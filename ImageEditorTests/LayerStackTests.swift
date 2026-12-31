@@ -26,6 +26,23 @@ final class LayerStackTests: XCTestCase {
         XCTAssertEqual(editableImage.activeLayerID, layer.id)
     }
 
+    /// The canvas image preserves visible layer pixels and alpha when only one layer contributes.
+    func testCanvasImagePreservesPixelsForSingleVisibleLayer() throws {
+        let image = try makeEditableImage(width: 2, height: 1)
+        let layer = try XCTUnwrap(image.layers.first)
+        let translucent = NSColor(deviceRed: 0.8, green: 0.2, blue: 0.1, alpha: 0.4)
+        let opaque = NSColor(deviceRed: 0.1, green: 0.5, blue: 0.9, alpha: 1)
+        layer.bitmap.setColor(translucent, atX: 0, y: 0)
+        layer.bitmap.setColor(opaque, atX: 1, y: 0)
+
+        let canvasBitmap = try XCTUnwrap(image.nsImage.representations
+            .compactMap { $0 as? NSBitmapImageRep }
+            .first)
+
+        assertColor(translucent, equals: canvasBitmap.colorAt(x: 0, y: 0))
+        assertColor(opaque, equals: canvasBitmap.colorAt(x: 1, y: 0))
+    }
+
     /// New layers are transparent, match the canvas size, and become active above the prior active layer.
     func testAddLayerCreatesTransparentLayerAboveActiveLayer() throws {
         let editableImage = try makeEditableImage(width: 3, height: 2)
@@ -336,6 +353,35 @@ final class LayerStackTests: XCTestCase {
 
         XCTAssertTrue(image.flipLayer(id: upper.id, horizontally: false))
         assertColor(color(red: 0, green: 0, blue: 1), equals: upper.bitmap.colorAt(x: 0, y: 1))
+        XCTAssertEqual(image.activeLayerID, activeID)
+    }
+
+    /// Canvas flips transform every layer, preserve dimensions and active layer, and support undo and redo.
+    func testCanvasFlipsTransformAllLayersAndAreUndoable() throws {
+        let image = try makeEditableImage(width: 3, height: 2)
+        let background = try XCTUnwrap(image.layers.first)
+        background.bitmap.setColor(color(red: 1, green: 0, blue: 0), atX: 0, y: 0)
+        let upper = image.addLayer(name: "Upper")
+        upper.bitmap.setColor(color(red: 0, green: 0, blue: 1), atX: 2, y: 1)
+        let activeID = image.activeLayerID
+
+        XCTAssertTrue(image.flipCanvas(horizontally: true))
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 2, y: 0))
+        assertColor(color(red: 0, green: 0, blue: 1), equals: upper.bitmap.colorAt(x: 0, y: 1))
+        XCTAssertEqual(background.bitmap.pixelsWide, 3)
+        XCTAssertEqual(background.bitmap.pixelsHigh, 2)
+        XCTAssertEqual(image.activeLayerID, activeID)
+
+        XCTAssertTrue(image.undoPixelMove())
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 0, y: 0))
+        assertColor(color(red: 0, green: 0, blue: 1), equals: upper.bitmap.colorAt(x: 2, y: 1))
+        XCTAssertTrue(image.redoPixelMove())
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 2, y: 0))
+        assertColor(color(red: 0, green: 0, blue: 1), equals: upper.bitmap.colorAt(x: 0, y: 1))
+
+        XCTAssertTrue(image.flipCanvas(horizontally: false))
+        assertColor(color(red: 1, green: 0, blue: 0), equals: background.bitmap.colorAt(x: 2, y: 1))
+        assertColor(color(red: 0, green: 0, blue: 1), equals: upper.bitmap.colorAt(x: 0, y: 0))
         XCTAssertEqual(image.activeLayerID, activeID)
     }
 

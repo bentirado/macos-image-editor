@@ -88,6 +88,7 @@ final class EditableImage {
         case layerOpacity(layerID: UUID, before: Double, after: Double,
                           beforeStackToken: UUID, afterStackToken: UUID)
         case layerFlip(layerID: UUID, horizontally: Bool, beforeStateToken: UUID, afterStateToken: UUID)
+        case canvasFlip(horizontally: Bool, beforeStateTokens: [UUID], afterStateTokens: [UUID])
         case layerEdit(UUID)
         case canvasEdit(UUID)
     }
@@ -158,6 +159,11 @@ final class EditableImage {
     /// Returns a cached composite of visible layers, with bottom layers drawn first.
     var nsImage: NSImage {
         if let cachedCompositeImage { return cachedCompositeImage }
+        let visibleLayers = layers.filter(\.isVisible)
+        if visibleLayers.count == 1, let layer = visibleLayers.first, layer.opacity == 1 {
+            cachedCompositeImage = layer.state.imageWrapper
+            return layer.state.imageWrapper
+        }
         let image = NSImage(size: bitmap.size)
         if let composite = compositedBitmap() {
             image.addRepresentation(composite)
@@ -184,7 +190,7 @@ final class EditableImage {
             switch action {
             case let .layerAddition(added, _, _, _, _): layer = added
             case let .layerDeletion(deleted, _, _, _, _, _): layer = deleted
-            case .layerOpacity, .layerFlip, .layerEdit, .canvasEdit: continue
+            case .layerOpacity, .layerFlip, .canvasFlip, .layerEdit, .canvasEdit: continue
             }
             if !layers.contains(where: { $0.id == layer.id }) { retained[layer.id] = layer }
         }
@@ -362,8 +368,11 @@ final class EditableImage {
         if layer.id == activeLayer.id, !commitFloatingEditForActiveLayer() { return false }
 
         let beforeStateToken = layer.state.committedStateToken
-        guard Self.flip(layer.bitmap, horizontally: horizontally) else { return false }
+        guard let flippedBitmap = Self.flippedBitmapCopy(from: layer.bitmap, horizontally: horizontally) else {
+            return false
+        }
         let afterStateToken = UUID()
+        layer.state.bitmap = flippedBitmap
         layer.state.committedStateToken = afterStateToken
         refreshImageWrapper(for: layer)
         invalidateCompositeCache()
@@ -375,6 +384,50 @@ final class EditableImage {
             beforeStateToken: beforeStateToken,
             afterStateToken: afterStateToken
         ))
+        return true
+    }
+
+    /// Flips every layer's pixels while preserving the canvas dimensions and active layer.
+    @discardableResult
+    func flipCanvas(horizontally: Bool) -> Bool {
+        finishLayerOpacityAdjustment()
+        finishPendingLine()
+        guard commitFloatingEditForActiveLayer() else { return false }
+
+        let beforeTokens = layers.map(\.state.committedStateToken)
+        let afterTokens = layers.map { _ in UUID() }
+        guard applyCanvasFlip(horizontally: horizontally, stateTokens: afterTokens) else { return false }
+        appendDocumentAction(.canvasFlip(
+            horizontally: horizontally,
+            beforeStateTokens: beforeTokens,
+            afterStateTokens: afterTokens
+        ))
+        return true
+    }
+
+    /// Builds every flipped layer before committing any, so failures cannot leave a partial transform.
+    private func applyCanvasFlip(horizontally: Bool, stateTokens: [UUID]) -> Bool {
+        guard stateTokens.count == layers.count else { return false }
+        var flippedBitmaps: [NSBitmapImageRep] = []
+        flippedBitmaps.reserveCapacity(layers.count)
+        for layer in layers {
+            guard let flippedBitmap = Self.flippedBitmapCopy(
+                from: layer.bitmap,
+                horizontally: horizontally
+            ) else { return false }
+            flippedBitmaps.append(flippedBitmap)
+        }
+
+        for index in layers.indices {
+            let layer = layers[index]
+            layer.state.bitmap = flippedBitmaps[index]
+            layer.state.committedStateToken = stateTokens[index]
+            refreshImageWrapper(for: layer)
+            if layer.id != activeLayer.id { layer.state.revision += 1 }
+        }
+        invalidateCompositeCache()
+        publishSelectionClear()
+        revision += 1
         return true
     }
 
@@ -667,7 +720,7 @@ final class EditableImage {
             switch oldest {
             case .layerAddition, .layerDeletion:
                 break
-            case .layerOpacity, .layerFlip:
+            case .layerOpacity, .layerFlip, .canvasFlip:
                 break
             case let .layerEdit(layerID):
                 let layer = (layers + detachedHistoryLayers()).first(where: { $0.id == layerID })
@@ -1585,6 +1638,8 @@ final class EditableImage {
             if layer.id != activeLayer.id { layer.state.revision += 1 }
             revision += 1
             succeeded = true
+        case let .canvasFlip(horizontally, beforeTokens, _):
+            succeeded = applyCanvasFlip(horizontally: horizontally, stateTokens: beforeTokens)
         case let .layerAddition(layer, _, previousActiveID, beforeStackToken, _):
             guard let index = layers.firstIndex(where: { $0.id == layer.id }),
                   let previousIndex = layers.firstIndex(where: { $0.id == previousActiveID }) else { return false }
@@ -1689,6 +1744,8 @@ final class EditableImage {
             if layer.id != activeLayer.id { layer.state.revision += 1 }
             revision += 1
             succeeded = true
+        case let .canvasFlip(horizontally, _, afterTokens):
+            succeeded = applyCanvasFlip(horizontally: horizontally, stateTokens: afterTokens)
         case let .layerAddition(layer, index, _, _, afterStackToken):
             guard layers.indices.contains(index - 1),
                   !layers.contains(where: { $0.id == layer.id }) else { return false }
@@ -2247,7 +2304,17 @@ final class EditableImage {
     }
 
     private static func makeBitmapCopy(from sourceBitmap: NSBitmapImageRep) -> NSBitmapImageRep? {
-        guard let copy = NSBitmapImageRep(
+        guard let copy = makeBitmapBufferLike(sourceBitmap),
+              Self.copyPixelData(from: sourceBitmap, to: copy) else {
+            return nil
+        }
+
+        return copy
+    }
+
+    /// Allocates a bitmap with the source's dimensions, layout, and color format.
+    private static func makeBitmapBufferLike(_ sourceBitmap: NSBitmapImageRep) -> NSBitmapImageRep? {
+        guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: sourceBitmap.pixelsWide,
             pixelsHigh: sourceBitmap.pixelsHigh,
@@ -2259,11 +2326,53 @@ final class EditableImage {
             bitmapFormat: sourceBitmap.bitmapFormat,
             bytesPerRow: sourceBitmap.bytesPerRow,
             bitsPerPixel: sourceBitmap.bitsPerPixel
-        ), Self.copyPixelData(from: sourceBitmap, to: copy) else {
+        ) else {
             return nil
         }
 
-        copy.size = sourceBitmap.size
+        bitmap.size = sourceBitmap.size
+        return bitmap
+    }
+
+    /// Reflects common 8-bit four-byte pixel buffers with vImage and keeps a pixel-exact fallback.
+    private static func flippedBitmapCopy(
+        from sourceBitmap: NSBitmapImageRep,
+        horizontally: Bool
+    ) -> NSBitmapImageRep? {
+        guard sourceBitmap.pixelsWide > 0, sourceBitmap.pixelsHigh > 0,
+              let destination = makeBitmapBufferLike(sourceBitmap) else {
+            return nil
+        }
+
+        if !sourceBitmap.isPlanar,
+           sourceBitmap.bitsPerSample == 8,
+           sourceBitmap.bitsPerPixel == 32,
+           (sourceBitmap.samplesPerPixel == 4
+                || (sourceBitmap.samplesPerPixel == 3 && !sourceBitmap.hasAlpha)),
+           let sourceData = sourceBitmap.bitmapData,
+           let destinationData = destination.bitmapData {
+            var sourceBuffer = vImage_Buffer(
+                data: UnsafeMutableRawPointer(sourceData),
+                height: vImagePixelCount(sourceBitmap.pixelsHigh),
+                width: vImagePixelCount(sourceBitmap.pixelsWide),
+                rowBytes: sourceBitmap.bytesPerRow
+            )
+            var destinationBuffer = vImage_Buffer(
+                data: UnsafeMutableRawPointer(destinationData),
+                height: vImagePixelCount(destination.pixelsHigh),
+                width: vImagePixelCount(destination.pixelsWide),
+                rowBytes: destination.bytesPerRow
+            )
+            let result = horizontally
+                ? vImageHorizontalReflect_ARGB8888(&sourceBuffer, &destinationBuffer, vImage_Flags(kvImageNoFlags))
+                : vImageVerticalReflect_ARGB8888(&sourceBuffer, &destinationBuffer, vImage_Flags(kvImageNoFlags))
+            return result == kvImageNoError ? destination : nil
+        }
+
+        guard let copy = makeBitmapCopy(from: sourceBitmap),
+              flip(copy, horizontally: horizontally) else {
+            return nil
+        }
         return copy
     }
 

@@ -295,9 +295,22 @@ private struct CanvasToolCommands: Commands {
 /// Presents canvas operations for the focused image window.
 private struct ImageCommands: Commands {
     @FocusedValue(\.resizeCanvasAction) private var resizeCanvas
+    @FocusedValue(\.pixelMoveEditableImage) private var editableImage
 
     var body: some Commands {
         CommandMenu("Image") {
+            Button("Flip Horizontal") {
+                _ = editableImage?.flipCanvas(horizontally: true)
+            }
+            .disabled(editableImage == nil)
+
+            Button("Flip Vertical") {
+                _ = editableImage?.flipCanvas(horizontally: false)
+            }
+            .disabled(editableImage == nil)
+
+            Divider()
+
             Button("Resize Canvas…") { resizeCanvas?() }
                 .disabled(resizeCanvas == nil)
         }

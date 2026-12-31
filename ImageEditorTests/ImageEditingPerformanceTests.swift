@@ -126,6 +126,127 @@ final class ImageEditingPerformanceTests: XCTestCase {
         }
     }
 
+    /// Measures horizontal flipping across two full-resolution 4K layers.
+    func testMeasureCanvasFlipOnTwoLayer4KImage() throws {
+        let image = try makeEditableImage(width: 4096, height: 4096)
+        image.addLayer(name: "Overlay")
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            startMeasuring()
+            let didFlip = image.flipCanvas(horizontally: true)
+            stopMeasuring()
+
+            XCTAssertTrue(didFlip)
+            XCTAssertTrue(image.undoPixelMove(), "Restore the 4K fixture outside the measured interval")
+        }
+    }
+
+    /// Measures loading and flipping the user-supplied 2160×3840 photo when it is available locally.
+    func testMeasureCanvasFlipOnSuppliedPhoto() throws {
+        let imageURL = URL(fileURLWithPath: "/Users/bentirado/Downloads/IMG_0516.jpg")
+        guard FileManager.default.fileExists(atPath: imageURL.path) else {
+            throw XCTSkip("IMG_0516.jpg is only available on the requesting developer's machine")
+        }
+
+        let loadStart = ProcessInfo.processInfo.systemUptime
+        let document = try ImageLoader.load(from: imageURL)
+        let image = try XCTUnwrap(EditableImage(document: document))
+        let setupDuration = ProcessInfo.processInfo.systemUptime - loadStart
+        XCTAssertEqual(image.pixelSize, CGSize(width: 2160, height: 3840))
+        XCTAssertEqual(image.bitmap.samplesPerPixel, 3)
+        XCTAssertEqual(image.bitmap.bitsPerPixel, 32)
+        XCTAssertFalse(image.bitmap.hasAlpha)
+        print("IMG_0516.jpg document load and editable setup: \(setupDuration * 1_000) ms")
+        let probePoints = [CGPoint(x: 0, y: 0), CGPoint(x: 377, y: 821), CGPoint(x: 2159, y: 3839)]
+        let expectedPixels = probePoints.map { pixelSamples(in: image.bitmap, x: Int($0.x), y: Int($0.y)) }
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            startMeasuring()
+            let didFlip = image.flipCanvas(horizontally: true)
+            stopMeasuring()
+
+            XCTAssertTrue(didFlip)
+            for (point, expected) in zip(probePoints, expectedPixels) {
+                XCTAssertEqual(
+                    pixelSamples(in: image.bitmap, x: image.bitmap.pixelsWide - 1 - Int(point.x), y: Int(point.y)),
+                    expected
+                )
+            }
+            XCTAssertTrue(image.undoPixelMove(), "Restore the photo outside the measured interval")
+        }
+    }
+
+    /// Measures a canvas flip and the resulting full canvas redraw for the supplied photo.
+    func testMeasureCanvasRedrawAfterFlipOnSuppliedPhoto() throws {
+        let imageURL = URL(fileURLWithPath: "/Users/bentirado/Downloads/IMG_0516.jpg")
+        guard FileManager.default.fileExists(atPath: imageURL.path) else {
+            throw XCTSkip("IMG_0516.jpg is only available on the requesting developer's machine")
+        }
+
+        let document = try ImageLoader.load(from: imageURL)
+        let image = try XCTUnwrap(EditableImage(document: document))
+        let canvasSize = CGSize(width: 900, height: 700)
+        let canvas = ImageCanvasView(frame: CGRect(origin: .zero, size: canvasSize))
+        canvas.image = document.image
+        canvas.imagePixelSize = image.pixelSize
+        canvas.editableImage = image
+        canvas.viewport = CanvasViewport(
+            canvasWidth: canvasSize.width,
+            canvasHeight: canvasSize.height,
+            imageWidth: image.pixelSize.width,
+            imageHeight: image.pixelSize.height
+        )
+
+        let renderTarget = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(canvasSize.width),
+            pixelsHigh: Int(canvasSize.height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        let renderContext = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: renderTarget))
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            startMeasuring()
+            let didFlip = image.flipCanvas(horizontally: true)
+            let previousContext = NSGraphicsContext.current
+            NSGraphicsContext.current = renderContext
+            canvas.draw(canvas.bounds)
+            renderContext.flushGraphics()
+            NSGraphicsContext.current = previousContext
+            stopMeasuring()
+
+            XCTAssertTrue(didFlip)
+            XCTAssertTrue(image.undoPixelMove(), "Restore the photo outside the measured interval")
+        }
+    }
+
+    /// Separates full-resolution layer compositing from drawing the already-composited canvas image.
+    func testMeasureCanvasCompositeAfterFlipOnSuppliedPhoto() throws {
+        let imageURL = URL(fileURLWithPath: "/Users/bentirado/Downloads/IMG_0516.jpg")
+        guard FileManager.default.fileExists(atPath: imageURL.path) else {
+            throw XCTSkip("IMG_0516.jpg is only available on the requesting developer's machine")
+        }
+        let document = try ImageLoader.load(from: imageURL)
+        let image = try XCTUnwrap(EditableImage(document: document))
+
+        measureMetrics([XCTPerformanceMetric.wallClockTime], automaticallyStartMeasuring: false) {
+            startMeasuring()
+            let didFlip = image.flipCanvas(horizontally: true)
+            let composite = image.nsImage
+            stopMeasuring()
+
+            XCTAssertTrue(didFlip)
+            XCTAssertGreaterThan(composite.size.width, 0)
+            XCTAssertTrue(image.undoPixelMove(), "Restore the photo outside the measured interval")
+        }
+    }
+
     /// Measures PNG encoding of a 1024×1024 editable image, including export compositing.
     func testMeasurePNGExportOf1024PixelImage() throws {
         let image = try makeOpaquePatternImage(width: imageWidth, height: imageHeight)
@@ -221,6 +342,14 @@ final class ImageEditingPerformanceTests: XCTestCase {
             y: Double(y),
             geometry: try XCTUnwrap(SelectionGeometry(width: Double(width), height: Double(height)))
         )
+    }
+
+    private func pixelSamples(in bitmap: NSBitmapImageRep, x: Int, y: Int) -> [Int] {
+        var samples = [Int](repeating: 0, count: bitmap.samplesPerPixel)
+        samples.withUnsafeMutableBufferPointer { buffer in
+            if let address = buffer.baseAddress { bitmap.getPixel(address, atX: x, y: y) }
+        }
+        return samples
     }
 
     private func fillSelectedRegion(in bitmap: NSBitmapImageRep, selection: Selection) {
