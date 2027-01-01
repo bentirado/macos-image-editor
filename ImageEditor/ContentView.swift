@@ -6,6 +6,7 @@ struct ContentView: View {
     @Binding var newCanvasRequest: UUID?
     @State private var showsNewCanvasSheet = false
     @State private var showsResizeCanvasSheet = false
+    @State private var imageAdjustmentTitle: String?
     @State private var requestedResizeDimensions: (width: Int, height: Int)?
     @State private var requestedDimensions: (width: Int, height: Int)?
     @State private var oversizedPaste: NSBitmapImageRep?
@@ -180,6 +181,14 @@ struct ContentView: View {
         .sheet(isPresented: $showsResizeCanvasSheet, onDismiss: resizeRequestedCanvas) {
             resizeCanvasSheet
         }
+        .sheet(isPresented: Binding(get: { imageAdjustmentTitle != nil }, set: { if !$0 { imageAdjustmentTitle = nil } })) {
+            if let editableImage, let title = imageAdjustmentTitle {
+                ImageAdjustmentSheet(editableImage: editableImage, title: title) { values in
+                    _ = editableImage.applyAdjustments(values, title: title)
+                }
+                .frame(width: 520, height: 560)
+            }
+        }
         .sheet(
             isPresented: Binding(
                 get: { layerPropertiesID != nil },
@@ -274,6 +283,7 @@ struct ContentView: View {
         .focusedSceneValue(\.colorsVisibility, $colorsWindow.isVisible)
         .focusedSceneValue(\.newCanvasAction, { showsNewCanvasSheet = true })
         .focusedSceneValue(\.resizeCanvasAction, resizeCanvasAction)
+        .focusedSceneValue(\.imageAdjustmentAction, { imageAdjustmentTitle = $0 })
         .focusedSceneValue(\.layerPropertiesAction, {
             if let editableImage { layerPropertiesID = editableImage.activeLayerID }
         })
@@ -882,6 +892,53 @@ struct ContentView: View {
                 choice: choice,
                 saveOutcome: saveOutcome
             )
+        }
+    }
+}
+
+private struct ImageAdjustmentSheet: View {
+    let editableImage: EditableImage
+    let title: String
+    let apply: (ImageAdjustmentValues) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var values = ImageAdjustmentValues()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.title2.weight(.semibold))
+            if let preview = editableImage.adjustmentPreviewImage(values) {
+                Image(nsImage: preview)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: 300)
+                    .background(Color.secondary.opacity(0.15))
+                    .accessibilityIdentifier("adjustment-preview")
+            }
+            if title == "Brightness/Contrast" {
+                adjustmentSlider("Brightness", value: $values.brightness, range: -1...1, id: "adjustment-brightness")
+                adjustmentSlider("Contrast", value: $values.contrast, range: -1...1, id: "adjustment-contrast")
+            } else {
+                adjustmentSlider("Hue", value: $values.hue, range: -0.5...0.5, id: "adjustment-hue")
+                adjustmentSlider("Saturation", value: $values.saturation, range: 0...2, id: "adjustment-saturation")
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .accessibilityIdentifier("adjustment-cancel")
+                Spacer()
+                Button("Apply") { apply(values); dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("adjustment-apply")
+                    .disabled(values.isIdentity)
+            }
+        }
+        .padding(20)
+    }
+
+    private func adjustmentSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack { Text(title); Spacer(); Text(value.wrappedValue.formatted(.number.precision(.fractionLength(2)))).monospacedDigit() }
+            Slider(value: value, in: range).accessibilityLabel(title).accessibilityIdentifier(id)
         }
     }
 }

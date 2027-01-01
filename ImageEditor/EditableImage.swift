@@ -3682,6 +3682,50 @@ extension EditableImage {
         return image
     }
 
+    /// Returns a composite preview with the adjustment applied to the active visible layer only.
+    func adjustmentPreviewImage(_ values: ImageAdjustmentValues, maximumDimension: Int = 320) -> NSImage? {
+        guard values.isFinite, maximumDimension > 0 else { return nil }
+        let factor = min(1, Double(maximumDimension) / Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)))
+        let width = max(1, Int((Double(bitmap.pixelsWide) * factor).rounded()))
+        let height = max(1, Int((Double(bitmap.pixelsHigh) * factor).rounded()))
+        let visibleLayerIndices = layers.indices.filter { layers[$0].isVisible }
+        guard let composite = Self.makeTransparentBitmap(width: width, height: height,
+            size: NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh), colorSpaceName: .deviceRGB) else { return nil }
+        for index in visibleLayerIndices {
+            guard let scaled = Self.scaledBitmap(layers[index].bitmap, width: width, height: height) else { return nil }
+            if index == activeLayerIndex {
+                guard let adjusted = ImageAdjustmentProcessor.adjustedBitmap(from: scaled, values: values),
+                      Self.composite(adjusted, over: composite, opacity: layers[index].opacity) else { return nil }
+            } else if !Self.composite(scaled, over: composite, opacity: layers[index].opacity) { return nil }
+        }
+        composite.size = NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        let image = NSImage(size: composite.size)
+        image.addRepresentation(composite)
+        return image
+    }
+
+    /// Applies adjustments to the active layer and records one undoable pixel edit.
+    @discardableResult
+    func applyAdjustments(_ values: ImageAdjustmentValues, title: String) -> Bool {
+        finishPendingLine()
+        guard !values.isIdentity, floatingPixelMove == nil, floatingPixelPaste == nil,
+              values.isFinite,
+              let previous = Self.makeBitmapCopy(from: bitmap),
+              let adjusted = ImageAdjustmentProcessor.adjustedBitmap(from: bitmap, values: values),
+              copyPixelRegion(from: adjusted, toX: 0, y: 0) else { return false }
+        let rectangle = PixelRectangle(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        let before = committedStateToken
+        let after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rectangle, pastedPixels: adjusted, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after,
+                                     compressionThresholdInBytes: undoMemoryLimitInBytes)
+        recordDocumentAction(.layerEdit(activeLayer.id, title: title, symbol: "slider.horizontal.3"))
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
     private func applyGradientPreview(to scaled: NSBitmapImageRep, from start: CGPoint, to end: CGPoint,
                                       kind: GradientKind, mode: GradientMode, primary: PaintColor,
                                       secondary: PaintColor, selection: Selection?, reversed: Bool,

@@ -19,6 +19,7 @@ import SwiftUI
             CanvasToolCommands()
             ColorsViewCommands()
             ImageCommands()
+            AdjustmentsCommands()
             LayersCommands()
             ClipboardCommands()
             SaveCommands()
@@ -33,6 +34,10 @@ private struct NewCanvasActionKey: FocusedValueKey {
 
 private struct ResizeCanvasActionKey: FocusedValueKey {
     typealias Value = () -> Void
+}
+
+private struct ImageAdjustmentActionKey: FocusedValueKey {
+    typealias Value = (String) -> Void
 }
 
 private struct LayerPropertiesActionKey: FocusedValueKey {
@@ -79,6 +84,11 @@ extension FocusedValues {
     var resizeCanvasAction: (() -> Void)? {
         get { self[ResizeCanvasActionKey.self] }
         set { self[ResizeCanvasActionKey.self] = newValue }
+    }
+
+    var imageAdjustmentAction: ((String) -> Void)? {
+        get { self[ImageAdjustmentActionKey.self] }
+        set { self[ImageAdjustmentActionKey.self] = newValue }
     }
 
     var layerPropertiesAction: (() -> Void)? {
@@ -295,6 +305,7 @@ private struct CanvasToolCommands: Commands {
 /// Presents canvas operations for the focused image window.
 private struct ImageCommands: Commands {
     @FocusedValue(\.resizeCanvasAction) private var resizeCanvas
+    @FocusedValue(\.imageAdjustmentAction) private var adjustImage
     @FocusedValue(\.pixelMoveEditableImage) private var editableImage
 
     var body: some Commands {
@@ -313,6 +324,19 @@ private struct ImageCommands: Commands {
 
             Button("Resize Canvas…") { resizeCanvas?() }
                 .disabled(resizeCanvas == nil)
+        }
+    }
+}
+
+private struct AdjustmentsCommands: Commands {
+    @FocusedValue(\.imageAdjustmentAction) private var adjustImage
+
+    var body: some Commands {
+        CommandMenu("Adjustments") {
+            Button("Brightness/Contrast…") { adjustImage?("Brightness/Contrast") }
+                .disabled(adjustImage == nil)
+            Button("Hue/Saturation…") { adjustImage?("Hue/Saturation") }
+                .disabled(adjustImage == nil)
         }
     }
 }
