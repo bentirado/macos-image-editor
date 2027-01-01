@@ -902,6 +902,7 @@ private struct ImageAdjustmentSheet: View {
     let apply: (ImageAdjustmentValues) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var values = ImageAdjustmentValues()
+    @State private var selectedTonalRange = "Shadows"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -917,12 +918,22 @@ private struct ImageAdjustmentSheet: View {
             if title == "Brightness/Contrast" {
                 adjustmentSlider("Brightness", value: $values.brightness, range: -1...1, id: "adjustment-brightness")
                 adjustmentSlider("Contrast", value: $values.contrast, range: -1...1, id: "adjustment-contrast")
-            } else {
+            } else if title == "Hue/Saturation" {
                 adjustmentSlider("Hue", value: $values.hue, range: -0.5...0.5, id: "adjustment-hue")
                 adjustmentSlider("Saturation", value: $values.saturation, range: 0...2, id: "adjustment-saturation")
+            } else if title == "Levels" {
+                adjustmentSlider("Black Point", value: $values.blackPoint,
+                                 range: 0...max(0, values.whitePoint - 0.001), id: "adjustment-black-point")
+                adjustmentSlider("White Point", value: $values.whitePoint,
+                                 range: min(1, values.blackPoint + 0.001)...1, id: "adjustment-white-point")
+                adjustmentSlider("Gamma", value: $values.gamma, range: 0.1...10, id: "adjustment-gamma")
+            } else {
+                colorBalanceSliders
             }
             Spacer(minLength: 0)
             HStack {
+                Button("Reset") { values = ImageAdjustmentValues() }
+                    .accessibilityIdentifier("adjustment-reset")
                 Button("Cancel", role: .cancel) { dismiss() }
                     .accessibilityIdentifier("adjustment-cancel")
                 Spacer()
@@ -933,6 +944,77 @@ private struct ImageAdjustmentSheet: View {
             }
         }
         .padding(20)
+    }
+
+    private var colorBalanceSliders: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Adjust the color balance for one tonal range at a time.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 2) {
+                ForEach(["Shadows", "Midtones", "Highlights"], id: \.self) { range in
+                    Button {
+                        selectedTonalRange = range
+                    } label: {
+                        Text(range)
+                            .font(.callout.weight(selectedTonalRange == range ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background {
+                                if selectedTonalRange == range {
+                                    RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.2))
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(range)
+                }
+            }
+            .padding(3)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("adjustment-color-balance-tones")
+
+            switch selectedTonalRange {
+            case "Shadows":
+                colorBalanceGroup("Shadows", red: $values.shadowRed, green: $values.shadowGreen,
+                                  blue: $values.shadowBlue, prefix: "adjustment-shadows")
+            case "Midtones":
+                colorBalanceGroup("Midtones", red: $values.midtoneRed, green: $values.midtoneGreen,
+                                  blue: $values.midtoneBlue, prefix: "adjustment-midtones")
+            default:
+                colorBalanceGroup("Highlights", red: $values.highlightRed, green: $values.highlightGreen,
+                                  blue: $values.highlightBlue, prefix: "adjustment-highlights")
+            }
+        }
+    }
+
+    private func colorBalanceGroup(_ title: String, red: Binding<Double>, green: Binding<Double>,
+                                   blue: Binding<Double>, prefix: String) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.headline)
+            colorBalanceChannel("Red", value: red, id: "\(prefix)-red")
+            colorBalanceChannel("Green", value: green, id: "\(prefix)-green")
+            colorBalanceChannel("Blue", value: blue, id: "\(prefix)-blue")
+            Text("− shifts toward less of the channel · + shifts toward more")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func colorBalanceChannel(_ title: String, value: Binding<Double>, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(value.wrappedValue.formatted(.number.precision(.fractionLength(2))))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: -1...1)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier(id)
+        }
     }
 
     private func adjustmentSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, id: String) -> some View {

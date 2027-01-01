@@ -337,6 +337,10 @@ private struct AdjustmentsCommands: Commands {
                 .disabled(adjustImage == nil)
             Button("Hue/Saturation…") { adjustImage?("Hue/Saturation") }
                 .disabled(adjustImage == nil)
+            Button("Levels…") { adjustImage?("Levels") }
+                .disabled(adjustImage == nil)
+            Button("Color Balance…") { adjustImage?("Color Balance") }
+                .disabled(adjustImage == nil)
         }
     }
 }
