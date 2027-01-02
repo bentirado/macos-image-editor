@@ -45,6 +45,16 @@ final class ImageAdjustmentTests: XCTestCase {
         XCTAssertEqual(vividColor.alphaComponent, 0.4, accuracy: 0.01)
     }
 
+    func testHueSaturationLightnessChangesBrightnessAndPreservesAlpha() throws {
+        let source = try bitmap([NSColor(deviceRed: 0.4, green: 0.2, blue: 0.1, alpha: 0.45)])
+        let output = try XCTUnwrap(ImageAdjustmentProcessor.adjustedBitmap(
+            from: source, values: ImageAdjustmentValues(lightness: 0.2)
+        ))
+        let result = try color(output, 0)
+        XCTAssertGreaterThan(result.brightnessComponent, try color(source, 0).brightnessComponent)
+        XCTAssertEqual(result.alphaComponent, 0.45, accuracy: 0.01)
+    }
+
     func testProcessorRejectsNonFiniteAdjustmentValues() throws {
         let source = try bitmap([.white])
         XCTAssertNil(ImageAdjustmentProcessor.adjustedBitmap(

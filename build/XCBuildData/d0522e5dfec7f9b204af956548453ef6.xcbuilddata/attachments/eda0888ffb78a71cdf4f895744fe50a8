@@ -1,0 +1,209 @@
+{
+  "" : {
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageEditor-primary.dia",
+    "emit-module-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageEditor-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageEditor-primary-emit-module.dia",
+    "pch" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageEditor-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageEditor-primary.swiftdeps"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/CanvasViewport.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/CanvasViewport~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ContentView.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ContentView~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/EditableImage.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/EditableImage~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageCanvas.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvas~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageCanvasView.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageCanvasView~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageDisplayGeometry.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDisplayGeometry~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageDocument.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocument~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageDocumentController.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageDocumentController~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageExporter.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageExporter~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageFilePicker.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageFilePicker~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/ImageLoader.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/ImageLoader~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/MyApp.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/MyApp~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/OpenImageReplacementPolicy.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/OpenImageReplacementPolicy~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/PixelMoveUndoHistory.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/PixelMoveUndoHistory~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/Selection.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/Selection~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/SelectionGeometry.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionGeometry~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/SelectionManager.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/SelectionManager~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/UnsavedChangesExitPolicy.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitPolicy~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditor/UnsavedChangesExitProtection.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/UnsavedChangesExitProtection~partial.swiftmodule"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/DerivedSources/GeneratedAssetSymbols.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditor.build/Objects-normal/arm64/GeneratedAssetSymbols~partial.swiftmodule"
+  }
+}

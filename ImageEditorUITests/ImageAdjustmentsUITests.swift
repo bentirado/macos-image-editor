@@ -25,6 +25,7 @@ final class ImageAdjustmentsUITests: XCTestCase {
         XCTAssertTrue(descendants["adjustment-preview"].waitForExistence(timeout: 3))
         XCTAssertTrue(descendants["adjustment-hue"].exists)
         XCTAssertTrue(descendants["adjustment-saturation"].exists)
+        XCTAssertTrue(descendants["adjustment-lightness"].exists)
         app.buttons["adjustment-cancel"].click()
     }
 
@@ -93,63 +94,27 @@ final class ImageAdjustmentsUITests: XCTestCase {
         XCTAssertFalse(app.buttons["history-entry-1"].exists)
     }
 
-    func testResetRestoresNeutralValuesInLevelsAndColorBalanceSheets() throws {
+    func testResetRestoresNeutralValuesInLevelsSheet() throws {
         let fixture = try makeFixture()
         let app = launchEditor(fixture)
         defer { app.terminate(); try? FileManager.default.removeItem(at: fixture.directory) }
 
         let menu = app.menuBars.menuBarItems["Adjustments"]
         let descendants = app.descendants(matching: .any)
-        for (command, sliderID) in [("Levels…", "adjustment-gamma"),
-                                    ("Color Balance…", "adjustment-shadows-red")] {
-            menu.click()
-            menu.menus.menuItems[command].click()
-            let slider = descendants[sliderID]
-            XCTAssertTrue(slider.waitForExistence(timeout: 3), "Expected \(sliderID)")
-            slider.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).click()
-            let reset = app.buttons["adjustment-reset"]
-            XCTAssertTrue(reset.waitForExistence(timeout: 3))
-            XCTAssertTrue(app.buttons["adjustment-apply"].isEnabled,
-                          "Changing \(command) should enable Apply before Reset")
-            reset.click()
-            XCTAssertFalse(app.buttons["adjustment-apply"].isEnabled,
-                           "Reset should return \(command) to neutral")
-            app.buttons["adjustment-cancel"].click()
-            XCTAssertFalse(app.buttons["history-entry-1"].exists)
-        }
-    }
-
-    func testColorBalanceShowsOnlySelectedTonalRangeChannels() throws {
-        let fixture = try makeFixture()
-        let app = launchEditor(fixture)
-        defer { app.terminate(); try? FileManager.default.removeItem(at: fixture.directory) }
-
-        let menu = app.menuBars.menuBarItems["Adjustments"]
         menu.click()
-        menu.menus.menuItems["Color Balance…"].click()
-        let descendants = app.descendants(matching: .any)
-        let tones = descendants["adjustment-color-balance-tones"]
-        XCTAssertTrue(tones.waitForExistence(timeout: 3))
-        XCTAssertTrue(descendants["adjustment-shadows-red"].exists)
-        XCTAssertTrue(descendants["adjustment-shadows-green"].exists)
-        XCTAssertTrue(descendants["adjustment-shadows-blue"].exists)
-        XCTAssertFalse(descendants["adjustment-midtones-red"].exists)
-        XCTAssertFalse(descendants["adjustment-highlights-red"].exists)
-
-        tones.buttons["Midtones"].click()
-        XCTAssertTrue(descendants["adjustment-midtones-red"].waitForExistence(timeout: 3))
-        XCTAssertTrue(descendants["adjustment-midtones-green"].exists)
-        XCTAssertTrue(descendants["adjustment-midtones-blue"].exists)
-        XCTAssertFalse(descendants["adjustment-shadows-red"].exists)
-        XCTAssertFalse(descendants["adjustment-highlights-red"].exists)
-
-        tones.buttons["Highlights"].click()
-        XCTAssertTrue(descendants["adjustment-highlights-red"].waitForExistence(timeout: 3))
-        XCTAssertTrue(descendants["adjustment-highlights-green"].exists)
-        XCTAssertTrue(descendants["adjustment-highlights-blue"].exists)
-        XCTAssertFalse(descendants["adjustment-midtones-red"].exists)
-        XCTAssertFalse(descendants["adjustment-shadows-red"].exists)
+        menu.menus.menuItems["Levels…"].click()
+        let slider = descendants["levels-gamma"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 3), "Expected levels-gamma")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).click()
+        let reset = app.buttons["adjustment-reset"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["adjustment-apply"].isEnabled,
+                      "Changing Levels should enable Apply before Reset")
+        reset.click()
+        XCTAssertFalse(app.buttons["adjustment-apply"].isEnabled,
+                       "Reset should return Levels to neutral")
         app.buttons["adjustment-cancel"].click()
+        XCTAssertFalse(app.buttons["history-entry-1"].exists)
     }
 
     private func launchEditor(_ fixture: Fixture) -> XCUIApplication {

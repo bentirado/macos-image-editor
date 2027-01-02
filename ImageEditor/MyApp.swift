@@ -330,18 +330,52 @@ private struct ImageCommands: Commands {
 
 private struct AdjustmentsCommands: Commands {
     @FocusedValue(\.imageAdjustmentAction) private var adjustImage
+    @FocusedValue(\.pixelMoveEditableImage) private var editableImage
 
     var body: some Commands {
         CommandMenu("Adjustments") {
+            Button("Auto Level") { _ = editableImage?.applyAutoLevel() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(editableImage == nil)
+            Button("Black and White") {
+                applyImmediateAdjustment(title: "Black and White", transform: ImageAdjustmentProcessor.blackAndWhite)
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(editableImage == nil)
             Button("Brightness/Contrast…") { adjustImage?("Brightness/Contrast") }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(adjustImage == nil)
+            Button("Curves…") { adjustImage?("Curves") }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(adjustImage == nil)
             Button("Hue/Saturation…") { adjustImage?("Hue/Saturation") }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(adjustImage == nil)
+            Button("Invert Colors") {
+                applyImmediateAdjustment(title: "Invert Colors", transform: ImageAdjustmentProcessor.invertColors)
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(editableImage == nil)
             Button("Levels…") { adjustImage?("Levels") }
+                .keyboardShortcut("l", modifiers: .command)
                 .disabled(adjustImage == nil)
-            Button("Color Balance…") { adjustImage?("Color Balance") }
+            Button("Posterize…") { adjustImage?("Posterize") }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(adjustImage == nil)
+            Button("Sepia") {
+                applyImmediateAdjustment(title: "Sepia", transform: ImageAdjustmentProcessor.sepia)
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(editableImage == nil)
         }
+    }
+
+    private func applyImmediateAdjustment(
+        title: String,
+        transform: (NSBitmapImageRep) -> NSBitmapImageRep?
+    ) {
+        guard let editableImage, let output = transform(editableImage.bitmap) else { return }
+        _ = editableImage.applyRasterAdjustment(output, title: title)
     }
 }
 

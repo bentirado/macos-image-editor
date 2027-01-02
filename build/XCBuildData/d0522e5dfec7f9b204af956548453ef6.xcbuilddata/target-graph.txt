@@ -1,0 +1,4 @@
+Target dependency graph (2 targets)
+Target 'ImageEditorUITests' in project 'ImageEditor'
+➜ Explicit dependency on target 'ImageEditor' in project 'ImageEditor'
+Target 'ImageEditor' in project 'ImageEditor' (no dependencies)

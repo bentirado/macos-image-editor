@@ -3684,19 +3684,42 @@ extension EditableImage {
 
     /// Returns a composite preview with the adjustment applied to the active visible layer only.
     func adjustmentPreviewImage(_ values: ImageAdjustmentValues, maximumDimension: Int = 320) -> NSImage? {
-        guard values.isFinite, maximumDimension > 0 else { return nil }
+        guard values.isFinite else { return nil }
+        return adjustmentPreviewImage(maximumDimension: maximumDimension) {
+            ImageAdjustmentProcessor.adjustedBitmap(from: $0, values: values)
+        }
+    }
+
+    /// Applies a temporary pixel transform to a downsampled active layer for an adjustment preview.
+    func adjustmentPreviewImage(maximumDimension: Int = 320,
+                                transform: (NSBitmapImageRep) -> NSBitmapImageRep?) -> NSImage? {
+        guard maximumDimension > 0 else { return nil }
         let factor = min(1, Double(maximumDimension) / Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)))
         let width = max(1, Int((Double(bitmap.pixelsWide) * factor).rounded()))
         let height = max(1, Int((Double(bitmap.pixelsHigh) * factor).rounded()))
-        let visibleLayerIndices = layers.indices.filter { layers[$0].isVisible }
-        guard let composite = Self.makeTransparentBitmap(width: width, height: height,
-            size: NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh), colorSpaceName: .deviceRGB) else { return nil }
-        for index in visibleLayerIndices {
-            guard let scaled = Self.scaledBitmap(layers[index].bitmap, width: width, height: height) else { return nil }
-            if index == activeLayerIndex {
-                guard let adjusted = ImageAdjustmentProcessor.adjustedBitmap(from: scaled, values: values),
-                      Self.composite(adjusted, over: composite, opacity: layers[index].opacity) else { return nil }
-            } else if !Self.composite(scaled, over: composite, opacity: layers[index].opacity) { return nil }
+        guard let scaledActiveLayer = Self.scaledBitmap(bitmap, width: width, height: height),
+              let adjusted = transform(scaledActiveLayer) else { return nil }
+        return adjustmentPreviewImage(activeLayerBitmap: adjusted, maximumDimension: maximumDimension)
+    }
+
+    /// Composites a temporary active-layer bitmap into a downsampled full-document preview.
+    func adjustmentPreviewImage(activeLayerBitmap previewLayer: NSBitmapImageRep,
+                                maximumDimension: Int = 320) -> NSImage? {
+        guard maximumDimension > 0, previewLayer.pixelsWide > 0, previewLayer.pixelsHigh > 0 else { return nil }
+        let factor = min(1, Double(maximumDimension) / Double(max(bitmap.pixelsWide, bitmap.pixelsHigh)))
+        let width = max(1, Int((Double(bitmap.pixelsWide) * factor).rounded()))
+        let height = max(1, Int((Double(bitmap.pixelsHigh) * factor).rounded()))
+        guard let composite = Self.makeTransparentBitmap(
+            width: width,
+            height: height,
+            size: NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh),
+            colorSpaceName: .deviceRGB
+        ) else { return nil }
+
+        for (index, layer) in layers.enumerated() where layer.isVisible {
+            let source = index == activeLayerIndex ? previewLayer : layer.bitmap
+            guard let scaled = Self.scaledBitmap(source, width: width, height: height),
+                  Self.composite(scaled, over: composite, opacity: layer.opacity) else { return nil }
         }
         composite.size = NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
         let image = NSImage(size: composite.size)
@@ -3724,6 +3747,48 @@ extension EditableImage {
         refreshImageWrapper()
         revision += 1
         return true
+    }
+
+    @discardableResult
+    func applyRasterAdjustment(_ bitmap: NSBitmapImageRep, title: String) -> Bool {
+        finishPendingLine()
+        guard floatingPixelMove == nil, floatingPixelPaste == nil else { return false }
+        guard bitmap.pixelsWide == self.bitmap.pixelsWide, bitmap.pixelsHigh == self.bitmap.pixelsHigh,
+              let previous = Self.makeBitmapCopy(from: self.bitmap),
+              copyPixelRegion(from: bitmap, toX: 0, y: 0) else { return false }
+        let rectangle = PixelRectangle(x: 0, y: 0, width: self.bitmap.pixelsWide, height: self.bitmap.pixelsHigh)
+        let before = committedStateToken, after = UUID()
+        pixelMoveHistory.recordPaste(rectangle: rectangle, pastedPixels: bitmap, previousDestinationPixels: previous,
+                                     beforeStateToken: before, afterStateToken: after,
+                                     compressionThresholdInBytes: undoMemoryLimitInBytes)
+        recordDocumentAction(.layerEdit(activeLayer.id, title: title, symbol: "slider.horizontal.3"))
+        committedStateToken = after
+        refreshImageWrapper()
+        revision += 1
+        return true
+    }
+
+    @discardableResult
+    func applyAutoLevel() -> Bool {
+        guard let output = Self.makeBitmapCopy(from: bitmap) else { return false }
+        var minimum = [Double](repeating: 1, count: 3), maximum = [Double](repeating: 0, count: 3)
+        var found = false
+        for y in 0..<bitmap.pixelsHigh { for x in 0..<bitmap.pixelsWide {
+            guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0 else { continue }
+            found = true
+            for (i,v) in [Double(c.redComponent),Double(c.greenComponent),Double(c.blueComponent)].enumerated() {
+                minimum[i] = min(minimum[i],v); maximum[i] = max(maximum[i],v)
+            }
+        }}
+        guard found else { return false }
+        guard maximum.indices.contains(where: { maximum[$0] > minimum[$0] }) else { return false }
+        for y in 0..<bitmap.pixelsHigh { for x in 0..<bitmap.pixelsWide {
+            guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0 else { continue }
+            let input = [Double(c.redComponent),Double(c.greenComponent),Double(c.blueComponent)]
+            let mapped = input.indices.map { maximum[$0] > minimum[$0] ? (input[$0]-minimum[$0])/(maximum[$0]-minimum[$0]) : input[$0] }
+            output.setColor(NSColor(deviceRed:mapped[0],green:mapped[1],blue:mapped[2],alpha:c.alphaComponent),atX:x,y:y)
+        }}
+        return applyRasterAdjustment(output, title: "Auto Level")
     }
 
     private func applyGradientPreview(to scaled: NSBitmapImageRep, from start: CGPoint, to end: CGPoint,

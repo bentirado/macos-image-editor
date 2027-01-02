@@ -1,0 +1,19 @@
+{
+  "" : {
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/ImageEditorUITests-primary.dia",
+    "emit-module-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/ImageEditorUITests-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/ImageEditorUITests-primary-emit-module.dia",
+    "pch" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/ImageEditorUITests-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/ImageEditorUITests-primary.swiftdeps"
+  },
+  "/Users/bentirado/Documents/GitHub/macos-image-editor/ImageEditorUITests/SelectionMoveRegressionUITests.swift" : {
+    "const-values" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.swiftconstvalues",
+    "dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.d",
+    "diagnostics" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.dia",
+    "index-unit-output-path" : "/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.o",
+    "llvm-bc" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.bc",
+    "object" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.o",
+    "swift-dependencies" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests.swiftdeps",
+    "swiftmodule" : "/Users/bentirado/Documents/GitHub/macos-image-editor/build/ImageEditor.build/Debug/ImageEditorUITests.build/Objects-normal/arm64/SelectionMoveRegressionUITests~partial.swiftmodule"
+  }
+}

@@ -183,10 +183,31 @@ struct ContentView: View {
         }
         .sheet(isPresented: Binding(get: { imageAdjustmentTitle != nil }, set: { if !$0 { imageAdjustmentTitle = nil } })) {
             if let editableImage, let title = imageAdjustmentTitle {
-                ImageAdjustmentSheet(editableImage: editableImage, title: title) { values in
-                    _ = editableImage.applyAdjustments(values, title: title)
+                if title == "Curves" {
+                    CurveAdjustmentSheet(editableImage: editableImage) { values in
+                        guard let output = ImageAdjustmentProcessor.applyCurve(editableImage.bitmap, values: values) else {
+                            return
+                        }
+                        _ = editableImage.applyRasterAdjustment(output, title: "Curves")
+                    }
+                    .frame(width: 520, height: 620)
+                } else {
+                    ImageAdjustmentSheet(editableImage: editableImage, title: title) { values, posterizeValues, levelsValues in
+                        if title == "Posterize" {
+                            guard let output = ImageAdjustmentProcessor.posterize(editableImage.bitmap,
+                                                                                  values: posterizeValues) else { return }
+                            _ = editableImage.applyRasterAdjustment(output, title: "Posterize")
+                        } else if title == "Levels" {
+                            guard let output = ImageAdjustmentProcessor.adjustedBitmap(from: editableImage.bitmap,
+                                                                                       levels: levelsValues) else { return }
+                            _ = editableImage.applyRasterAdjustment(output, title: "Levels")
+                        } else {
+                            _ = editableImage.applyAdjustments(values, title: title)
+                        }
+                    }
+                    .frame(width: title == "Levels" ? 680 : 560,
+                           height: title == "Levels" ? 480 : title == "Posterize" ? 600 : 620)
                 }
-                .frame(width: 520, height: 560)
             }
         }
         .sheet(
@@ -899,129 +920,490 @@ struct ContentView: View {
 private struct ImageAdjustmentSheet: View {
     let editableImage: EditableImage
     let title: String
-    let apply: (ImageAdjustmentValues) -> Void
+    let apply: (ImageAdjustmentValues, PosterizeValues, LevelsAdjustmentValues) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var values = ImageAdjustmentValues()
-    @State private var selectedTonalRange = "Shadows"
+    @State private var posterizeValues = PosterizeValues()
+    @State private var levelsValues = LevelsAdjustmentValues()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.title2.weight(.semibold))
-            if let preview = editableImage.adjustmentPreviewImage(values) {
+            Text(title == "Levels" ? "Levels Adjustment" : title)
+                .font(.title2.weight(.semibold))
+            if title != "Levels", let preview = previewImage {
                 Image(nsImage: preview)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 300)
+                    .frame(maxWidth: .infinity, maxHeight: title == "Levels" ? 150 : 300)
                     .background(Color.secondary.opacity(0.15))
                     .accessibilityIdentifier("adjustment-preview")
             }
             if title == "Brightness/Contrast" {
-                adjustmentSlider("Brightness", value: $values.brightness, range: -1...1, id: "adjustment-brightness")
-                adjustmentSlider("Contrast", value: $values.contrast, range: -1...1, id: "adjustment-contrast")
+                adjustmentSlider("Brightness", value: $values.brightness, range: -1...1,
+                                 id: "adjustment-brightness", neutralValue: 0, step: 0.01, decimals: 2)
+                adjustmentSlider("Contrast", value: $values.contrast, range: -1...1,
+                                 id: "adjustment-contrast", neutralValue: 0, step: 0.01, decimals: 2)
             } else if title == "Hue/Saturation" {
-                adjustmentSlider("Hue", value: $values.hue, range: -0.5...0.5, id: "adjustment-hue")
-                adjustmentSlider("Saturation", value: $values.saturation, range: 0...2, id: "adjustment-saturation")
+                adjustmentSlider("Hue", value: Binding(get: { values.hue * 360 }, set: { values.hue = $0 / 360 }),
+                                 range: -180...180, id: "adjustment-hue", neutralValue: 0)
+                adjustmentSlider("Saturation", value: Binding(get: { values.saturation * 100 }, set: { values.saturation = $0 / 100 }),
+                                 range: 0...200, id: "adjustment-saturation", neutralValue: 100)
+                adjustmentSlider("Lightness", value: Binding(get: { values.lightness * 100 }, set: { values.lightness = $0 / 100 }),
+                                 range: -100...100, id: "adjustment-lightness", neutralValue: 0)
             } else if title == "Levels" {
-                adjustmentSlider("Black Point", value: $values.blackPoint,
-                                 range: 0...max(0, values.whitePoint - 0.001), id: "adjustment-black-point")
-                adjustmentSlider("White Point", value: $values.whitePoint,
-                                 range: min(1, values.blackPoint + 0.001)...1, id: "adjustment-white-point")
-                adjustmentSlider("Gamma", value: $values.gamma, range: 0.1...10, id: "adjustment-gamma")
-            } else {
-                colorBalanceSliders
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(spacing: 4) {
+                        Text("Input Histogram").font(.caption.weight(.semibold))
+                        LevelsHistogram(bitmap: editableImage.bitmap, channels: levelsValues.channels)
+                    }
+                    .frame(width: 145)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("levels-input-histogram")
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Input").font(.caption.weight(.semibold))
+                        levelSlider("Black", value: Binding(get: { levelsValues.inputBlack * 255 }, set: { levelsValues.inputBlack = $0 / 255 }),
+                                    range: 0...max(0, levelsValues.inputWhite * 255 - 1), id: "levels-input-black")
+                        levelSlider("Gamma", value: $levelsValues.gamma, range: 0.1...10,
+                                    id: "levels-gamma", step: 0.01, decimals: 2)
+                        levelSlider("White", value: Binding(get: { levelsValues.inputWhite * 255 }, set: { levelsValues.inputWhite = $0 / 255 }),
+                                    range: min(255, levelsValues.inputBlack * 255 + 1)...255, id: "levels-input-white")
+                    }
+                    .frame(width: 148)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("levels-input-controls")
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Output").font(.caption.weight(.semibold))
+                        levelSlider("Black", value: Binding(get: { levelsValues.outputBlack * 255 }, set: { levelsValues.outputBlack = $0 / 255 }),
+                                    range: 0...max(0, levelsValues.outputWhite * 255 - 1), id: "levels-output-black")
+                        levelSlider("White", value: Binding(get: { levelsValues.outputWhite * 255 }, set: { levelsValues.outputWhite = $0 / 255 }),
+                                    range: min(255, levelsValues.outputBlack * 255 + 1)...255, id: "levels-output-white")
+                    }
+                    .frame(width: 125)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("levels-output-controls")
+
+                    VStack(spacing: 4) {
+                        Text("Output Histogram").font(.caption.weight(.semibold))
+                        LevelsHistogram(bitmap: editableImage.bitmap, channels: levelsValues.channels,
+                                        adjustment: levelsValues)
+                    }
+                    .frame(width: 145)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("levels-output-histogram")
+                }
+                .frame(maxWidth: .infinity)
+                HStack(spacing: 14) {
+                    ForEach(LevelsChannel.allCases, id: \.self) { channel in
+                        Toggle(channel.title, isOn: Binding(
+                            get: { levelsValues.channels.contains(channel) },
+                            set: { isEnabled in
+                                if isEnabled { levelsValues.channels.insert(channel) }
+                                else { levelsValues.channels.remove(channel) }
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .accessibilityIdentifier("levels-channel-\(channel.identifier)")
+                    }
+                }
+            } else if title == "Posterize" {
+                ForEach(PosterizeChannel.allCases, id: \.self) { channel in
+                    adjustmentSlider(channel.title,
+                                     value: Binding(get: { Double(posterizeValues.levels(for: channel)) },
+                                                    set: { posterizeValues.setLevels(Int($0.rounded()), for: channel) }),
+                                     range: 2...32, id: "posterize-\(channel.identifier)", neutralValue: 16)
+                }
+                Toggle("Linked", isOn: Binding(
+                    get: { posterizeValues.isLinked },
+                    set: { isLinked in
+                        var updated = posterizeValues
+                        updated.isLinked = isLinked
+                        if isLinked { updated.setLevels(updated.redLevels, for: .red) }
+                        posterizeValues = updated
+                    }
+                ))
+                .accessibilityIdentifier("posterize-linked")
             }
             Spacer(minLength: 0)
             HStack {
-                Button("Reset") { values = ImageAdjustmentValues() }
-                    .accessibilityIdentifier("adjustment-reset")
+                if title == "Levels" {
+                    Button("Auto") {
+                        if let automatic = ImageAdjustmentProcessor.autoLevels(
+                            for: editableImage.bitmap, preserving: levelsValues
+                        ) { levelsValues = automatic }
+                    }
+                    .accessibilityIdentifier("levels-auto")
+                }
+                Button("Reset") {
+                    values = ImageAdjustmentValues()
+                    posterizeValues = PosterizeValues()
+                    levelsValues = LevelsAdjustmentValues()
+                }
+                .accessibilityIdentifier("adjustment-reset")
+                Spacer()
+                if title == "Levels" {
+                    adjustmentActionButtons
+                } else {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .accessibilityIdentifier("adjustment-cancel")
+                    adjustmentApplyButton
+                }
+            }
+        }
+        .padding(20)
+    }
+
+    private var previewImage: NSImage? {
+        if title == "Posterize" {
+            return editableImage.adjustmentPreviewImage { bitmap in
+                ImageAdjustmentProcessor.posterize(bitmap, values: posterizeValues)
+            }
+        }
+        if title == "Levels" {
+            return editableImage.adjustmentPreviewImage { bitmap in
+                ImageAdjustmentProcessor.adjustedBitmap(from: bitmap, levels: levelsValues)
+            }
+        }
+        return editableImage.adjustmentPreviewImage(values)
+    }
+
+    @ViewBuilder
+    private var adjustmentActionButtons: some View {
+        adjustmentApplyButton
+        Button("Cancel", role: .cancel) { dismiss() }
+            .accessibilityIdentifier("adjustment-cancel")
+    }
+
+    private var adjustmentApplyButton: some View {
+        Button("OK") { apply(values, posterizeValues, levelsValues); dismiss() }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("adjustment-apply")
+            .disabled(title == "Levels" ? levelsValues.isIdentity :
+                title == "Posterize" ? false : values.isIdentity)
+    }
+
+    private func levelSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
+                             id: String, step: Double = 1, decimals: Int = 0) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.caption)
+                Spacer(minLength: 2)
+                Text(value.wrappedValue.formatted(.number.precision(.fractionLength(decimals))))
+                    .font(.caption.monospacedDigit())
+                    .accessibilityIdentifier("\(id)-value")
+            }
+            Slider(value: value, in: range)
+                .accessibilityLabel("\(title) Level")
+                .accessibilityIdentifier(id)
+            HStack(spacing: 3) {
+                Button("−") { value.wrappedValue = max(range.lowerBound, value.wrappedValue - step) }
+                    .accessibilityLabel("Decrease \(title)")
+                Button("+") { value.wrappedValue = min(range.upperBound, value.wrappedValue + step) }
+                    .accessibilityLabel("Increase \(title)")
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+    }
+
+    private func adjustmentSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
+                                  id: String, neutralValue: Double, step: Double = 1, decimals: Int = 0) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.headline)
+            HStack(spacing: 8) {
+                Slider(value: value, in: range)
+                    .accessibilityLabel(title)
+                    .accessibilityIdentifier(id)
+                    .accessibilityValue(value.wrappedValue.formatted(.number.precision(.fractionLength(decimals))))
+                Text(value.wrappedValue.formatted(.number.precision(.fractionLength(decimals))))
+                    .monospacedDigit()
+                    .frame(width: 38, alignment: .trailing)
+                    .accessibilityIdentifier("\(id)-value")
+                Button("−") { value.wrappedValue = max(range.lowerBound, value.wrappedValue - step) }
+                    .accessibilityLabel("Decrease \(title)")
+                Button("+") { value.wrappedValue = min(range.upperBound, value.wrappedValue + step) }
+                    .accessibilityLabel("Increase \(title)")
+                Button("↶") { value.wrappedValue = neutralValue }
+                    .accessibilityLabel("Reset \(title)")
+            }
+        }
+    }
+}
+
+private extension PosterizeChannel {
+    var title: String {
+        switch self { case .red: "Red"; case .green: "Green"; case .blue: "Blue" }
+    }
+    var identifier: String {
+        switch self { case .red: "red"; case .green: "green"; case .blue: "blue" }
+    }
+}
+
+private extension LevelsChannel {
+    var title: String {
+        switch self { case .red: "R"; case .green: "G"; case .blue: "B" }
+    }
+    var identifier: String {
+        switch self { case .red: "red"; case .green: "green"; case .blue: "blue" }
+    }
+}
+
+private struct LevelsHistogram: View {
+    let bitmap: NSBitmapImageRep
+    let channels: Set<LevelsChannel>
+    let adjustment: LevelsAdjustmentValues?
+    @State private var histograms: [LevelsChannel: [Int]]
+
+    init(bitmap: NSBitmapImageRep, channels: Set<LevelsChannel>, adjustment: LevelsAdjustmentValues? = nil) {
+        self.bitmap = bitmap
+        self.channels = channels
+        self.adjustment = adjustment
+        _histograms = State(initialValue: Self.histogramBins(for: bitmap))
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let displayHistograms = adjustment.map { transformedHistograms(histograms, using: $0) } ?? histograms
+            let maximum = max(1, displayHistograms.values.flatMap { $0 }.max() ?? 1)
+            for channel in LevelsChannel.allCases where channels.contains(channel) {
+                guard let bins = displayHistograms[channel] else { continue }
+                var path = Path()
+                for (index, count) in bins.enumerated() {
+                    let x = CGFloat(index) / CGFloat(max(1, bins.count - 1)) * size.width
+                    let y = size.height - CGFloat(count) / CGFloat(maximum) * size.height
+                    if index == 0 { path.move(to: CGPoint(x: x, y: size.height)) }
+                    path.addLine(to: CGPoint(x: x, y: y))
+                }
+                path.addLine(to: CGPoint(x: size.width, y: size.height))
+                path.closeSubpath()
+                let color: Color = channel == .red ? .red : channel == .green ? .green : .blue
+                context.fill(path, with: .color(color.opacity(0.28)))
+                context.stroke(path, with: .color(color.opacity(0.85)), lineWidth: 1)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(Rectangle().stroke(Color.secondary.opacity(0.6), lineWidth: 1))
+    }
+
+    private func transformedHistograms(_ source: [LevelsChannel: [Int]],
+                                       using adjustment: LevelsAdjustmentValues) -> [LevelsChannel: [Int]] {
+        var result = Dictionary(uniqueKeysWithValues: LevelsChannel.allCases.map { ($0, [Int](repeating: 0, count: 64)) })
+        for channel in LevelsChannel.allCases {
+            guard let bins = source[channel] else { continue }
+            for (index, count) in bins.enumerated() where count > 0 {
+                let input = Double(index) / Double(max(1, bins.count - 1))
+                let output: Double
+                if adjustment.channels.contains(channel) {
+                    let normalized = min(1, max(0, (input - adjustment.inputBlack) /
+                                                   (adjustment.inputWhite - adjustment.inputBlack)))
+                    output = adjustment.outputBlack + pow(normalized, 1 / adjustment.gamma) *
+                        (adjustment.outputWhite - adjustment.outputBlack)
+                } else {
+                    output = input
+                }
+                let outputIndex = min(63, max(0, Int((output * 63).rounded())))
+                result[channel]?[outputIndex] += count
+            }
+        }
+        return result
+    }
+
+    private static func histogramBins(for bitmap: NSBitmapImageRep) -> [LevelsChannel: [Int]] {
+        var result = Dictionary(uniqueKeysWithValues: LevelsChannel.allCases.map { ($0, [Int](repeating: 0, count: 64)) })
+        let pixelCount = bitmap.pixelsWide * bitmap.pixelsHigh
+        let stride = max(1, Int(sqrt(Double(pixelCount) / 100_000)))
+        for y in Swift.stride(from: 0, to: bitmap.pixelsHigh, by: stride) {
+            for x in Swift.stride(from: 0, to: bitmap.pixelsWide, by: stride) {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.alphaComponent > 0 else { continue }
+                result[.red]?[min(63, Int(color.redComponent * 64))] += 1
+                result[.green]?[min(63, Int(color.greenComponent * 64))] += 1
+                result[.blue]?[min(63, Int(color.blueComponent * 64))] += 1
+            }
+        }
+        return result
+    }
+}
+
+private struct CurveAdjustmentSheet: View {
+    let editableImage: EditableImage
+    let apply: (CurveAdjustmentValues) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var values = CurveAdjustmentValues()
+    @State private var activePointID: UUID?
+    @State private var dragStartPoint: CurvePoint?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Curves")
+                .font(.title2.weight(.semibold))
+
+            HStack {
+                Text("Transfer Map")
+                Picker("Transfer Map", selection: $values.transferMap) {
+                    ForEach(CurveTransferMap.allCases, id: \.self) { transferMap in
+                        Text(transferMap.rawValue).tag(transferMap)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("curve-transfer-map")
+                Spacer()
+                if let point = selectedPoint {
+                    Text("(\(Int((point.x * 255).rounded())), \(Int((point.y * 255).rounded())))")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let preview = editableImage.adjustmentPreviewImage(transform: {
+                ImageAdjustmentProcessor.applyCurve($0, values: values)
+            }) {
+                Image(nsImage: preview)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: 170)
+                    .background(Color.secondary.opacity(0.15))
+                    .accessibilityIdentifier("adjustment-preview")
+            }
+
+            curveEditor
+                .frame(height: 300)
+
+            HStack {
+                Button("Add Control Point", action: addControlPoint)
+                    .accessibilityIdentifier("curve-add-control-point")
+                Spacer()
+                Button("Reset") { values = CurveAdjustmentValues() }
+                    .accessibilityIdentifier("curve-reset")
+            }
+
+            Text("Tip: Right-click a control point to remove it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+
+            HStack {
                 Button("Cancel", role: .cancel) { dismiss() }
-                    .accessibilityIdentifier("adjustment-cancel")
+                    .accessibilityIdentifier("curve-cancel")
                 Spacer()
                 Button("Apply") { apply(values); dismiss() }
                     .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("adjustment-apply")
+                    .accessibilityIdentifier("curve-apply")
                     .disabled(values.isIdentity)
             }
         }
         .padding(20)
     }
 
-    private var colorBalanceSliders: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Adjust the color balance for one tonal range at a time.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 2) {
-                ForEach(["Shadows", "Midtones", "Highlights"], id: \.self) { range in
-                    Button {
-                        selectedTonalRange = range
-                    } label: {
-                        Text(range)
-                            .font(.callout.weight(selectedTonalRange == range ? .semibold : .regular))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background {
-                                if selectedTonalRange == range {
-                                    RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.2))
-                                }
-                            }
+    private var curveEditor: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Canvas { context, size in
+                    var grid = Path()
+                    for index in 0...4 {
+                        let fraction = CGFloat(index) / 4
+                        let x = size.width * fraction
+                        let y = size.height * fraction
+                        grid.move(to: CGPoint(x: x, y: 0))
+                        grid.addLine(to: CGPoint(x: x, y: size.height))
+                        grid.move(to: CGPoint(x: 0, y: y))
+                        grid.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    context.stroke(grid, with: .color(.secondary), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+
+                    var curve = Path()
+                    for (index, point) in values.points.enumerated() {
+                        let position = CGPoint(x: CGFloat(point.x) * size.width,
+                                               y: CGFloat(1 - point.y) * size.height)
+                        if index == 0 { curve.move(to: position) } else { curve.addLine(to: position) }
+                    }
+                    context.stroke(curve, with: .color(.primary), lineWidth: 2)
+                    context.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(.primary.opacity(0.8)), lineWidth: 1)
+                }
+
+                ForEach(values.points) { point in
+                    let index = values.points.firstIndex(of: point) ?? 0
+                    Button {} label: {
+                        Circle()
+                            .fill(Color.primary)
+                            .frame(width: index == 0 || index == values.points.count - 1 ? 10 : 14,
+                                   height: index == 0 || index == values.points.count - 1 ? 10 : 14)
+                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(range)
+                    .position(x: CGFloat(point.x) * geometry.size.width,
+                              y: CGFloat(1 - point.y) * geometry.size.height)
+                    .accessibilityLabel("Curve Control Point \(index + 1)")
+                    .accessibilityIdentifier("curve-control-point-\(point.id.uuidString)")
+                    .contextMenu {
+                        if index > 0 && index < values.points.count - 1 {
+                            Button("Remove Control Point", role: .destructive) {
+                                values.points.remove(at: index)
+                            }
+                        }
+                    }
                 }
             }
-            .padding(3)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("adjustment-color-balance-tones")
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .local)
+                    .onChanged { gesture in
+                        if activePointID == nil {
+                            activePointID = nearestInteriorPoint(to: gesture.startLocation, in: geometry.size)?.id
+                        }
+                        guard let activePointID else { return }
+                        moveControlPoint(activePointID, to: gesture.location, in: geometry.size)
+                    }
+                    .onEnded { _ in activePointID = nil }
+            )
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("curve-editor")
+    }
 
-            switch selectedTonalRange {
-            case "Shadows":
-                colorBalanceGroup("Shadows", red: $values.shadowRed, green: $values.shadowGreen,
-                                  blue: $values.shadowBlue, prefix: "adjustment-shadows")
-            case "Midtones":
-                colorBalanceGroup("Midtones", red: $values.midtoneRed, green: $values.midtoneGreen,
-                                  blue: $values.midtoneBlue, prefix: "adjustment-midtones")
-            default:
-                colorBalanceGroup("Highlights", red: $values.highlightRed, green: $values.highlightGreen,
-                                  blue: $values.highlightBlue, prefix: "adjustment-highlights")
-            }
+    private var selectedPoint: CurvePoint? {
+        values.points.dropFirst().dropLast().first
+    }
+
+    private func addControlPoint() {
+        let pair = zip(values.points, values.points.dropFirst()).max { lhs, rhs in
+            lhs.1.x - lhs.0.x < rhs.1.x - rhs.0.x
+        }
+        guard let pair else { return }
+        let x = (pair.0.x + pair.1.x) / 2
+        values.points.append(CurvePoint(x: x, y: x))
+        values.points.sort { $0.x < $1.x }
+    }
+
+    private func nearestInteriorPoint(to location: CGPoint, in size: CGSize) -> CurvePoint? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        return values.points.dropFirst().dropLast().min { lhs, rhs in
+            curvePointDistance(lhs, to: location, in: size) < curvePointDistance(rhs, to: location, in: size)
+        }.flatMap { point in
+            curvePointDistance(point, to: location, in: size) <= 28 ? point : nil
         }
     }
 
-    private func colorBalanceGroup(_ title: String, red: Binding<Double>, green: Binding<Double>,
-                                   blue: Binding<Double>, prefix: String) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.headline)
-            colorBalanceChannel("Red", value: red, id: "\(prefix)-red")
-            colorBalanceChannel("Green", value: green, id: "\(prefix)-green")
-            colorBalanceChannel("Blue", value: blue, id: "\(prefix)-blue")
-            Text("− shifts toward less of the channel · + shifts toward more")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+    private func curvePointDistance(_ point: CurvePoint, to location: CGPoint, in size: CGSize) -> CGFloat {
+        hypot(CGFloat(point.x) * size.width - location.x,
+              CGFloat(1 - point.y) * size.height - location.y)
     }
 
-    private func colorBalanceChannel(_ title: String, value: Binding<Double>, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(value.wrappedValue.formatted(.number.precision(.fractionLength(2))))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: -1...1)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier(id)
-        }
-    }
-
-    private func adjustmentSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack { Text(title); Spacer(); Text(value.wrappedValue.formatted(.number.precision(.fractionLength(2)))).monospacedDigit() }
-            Slider(value: value, in: range).accessibilityLabel(title).accessibilityIdentifier(id)
-        }
+    private func moveControlPoint(_ pointID: UUID, to location: CGPoint, in size: CGSize) {
+        guard let index = values.points.firstIndex(where: { $0.id == pointID }),
+              index > 0, index < values.points.count - 1,
+              size.width > 0, size.height > 0 else { return }
+        var point = values.points[index]
+        let minimumX = values.points[index - 1].x + 0.001
+        let maximumX = values.points[index + 1].x - 0.001
+        point.x = min(max(Double(location.x / size.width), minimumX), maximumX)
+        point.y = min(max(1 - Double(location.y / size.height), 0), 1)
+        var updatedValues = values
+        updatedValues.points[index] = point
+        values = updatedValues
     }
 }
 

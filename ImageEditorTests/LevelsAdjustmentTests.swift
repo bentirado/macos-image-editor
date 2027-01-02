@@ -2,8 +2,8 @@ import AppKit
 import XCTest
 @testable import ImageEditor
 
-/// Verifies Levels and tonal Color Balance adjustments and their document history.
-final class LevelsAndColorBalanceTests: XCTestCase {
+/// Verifies Levels adjustments and their document history.
+final class LevelsAdjustmentTests: XCTestCase {
     private func bitmap(_ colors: [NSColor]) throws -> NSBitmapImageRep {
         let result = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: colors.count, pixelsHigh: 1,
@@ -50,37 +50,42 @@ final class LevelsAndColorBalanceTests: XCTestCase {
             values: ImageAdjustmentValues(gamma: .infinity)))
     }
 
-    func testColorBalanceIdentityPreservesPixels() throws {
-        let source = try bitmap([NSColor(deviceRed: 0.25, green: 0.5, blue: 0.75, alpha: 0.4)])
-        let result = try XCTUnwrap(ImageAdjustmentProcessor.adjustedBitmap(from: source, values: .init()))
-        XCTAssertEqual(try color(result, 0).redComponent, 0.25, accuracy: 0.01)
-        XCTAssertEqual(try color(result, 0).greenComponent, 0.5, accuracy: 0.01)
-        XCTAssertEqual(try color(result, 0).blueComponent, 0.75, accuracy: 0.01)
-        XCTAssertEqual(try color(result, 0).alphaComponent, 0.4, accuracy: 0.01)
+    func testLevelsInputGammaAndOutputBoundsMapPixelsAndPreserveAlpha() throws {
+        let source = try bitmap([NSColor(deviceRed: 0.1, green: 0.5, blue: 0.9, alpha: 0.4)])
+        let values = LevelsAdjustmentValues(inputBlack: 0, inputWhite: 1, gamma: 1,
+                                            outputBlack: 0.2, outputWhite: 0.8)
+        let output = try XCTUnwrap(ImageAdjustmentProcessor.adjustedBitmap(from: source, levels: values))
+        let result = try color(output, 0)
+        XCTAssertEqual(result.redComponent, 0.26, accuracy: 0.025)
+        XCTAssertEqual(result.greenComponent, 0.5, accuracy: 0.02)
+        XCTAssertEqual(result.blueComponent, 0.74, accuracy: 0.025)
+        XCTAssertEqual(result.alphaComponent, 0.4, accuracy: 0.01)
     }
 
-    func testColorBalanceTargetsTonalRangesAndPreservesAlpha() throws {
+    func testLevelsChannelSelectionLeavesDisabledChannelsUnchanged() throws {
+        let source = try bitmap([NSColor(deviceRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)])
+        let values = LevelsAdjustmentValues(inputBlack: 0, inputWhite: 1, gamma: 2,
+                                            outputBlack: 0, outputWhite: 1,
+                                            channels: [.red])
+        let result = try color(try XCTUnwrap(ImageAdjustmentProcessor.adjustedBitmap(from: source, levels: values)), 0)
+        XCTAssertEqual(result.redComponent, sqrt(0.2), accuracy: 0.02)
+        XCTAssertEqual(result.greenComponent, 0.4, accuracy: 0.01)
+        XCTAssertEqual(result.blueComponent, 0.6, accuracy: 0.01)
+    }
+
+    func testAutoLevelsOnlyChangesInputBoundsAndPreservesGammaAndOutput() throws {
         let source = try bitmap([
-            NSColor(deviceRed: 0.1, green: 0.1, blue: 0.1, alpha: 0.2),
-            NSColor(deviceRed: 0.5, green: 0.5, blue: 0.5, alpha: 0.5),
-            NSColor(deviceRed: 0.9, green: 0.9, blue: 0.9, alpha: 0.8)
+            NSColor(deviceRed: 0.2, green: 0.1, blue: 0.3, alpha: 1),
+            NSColor(deviceRed: 0.8, green: 0.9, blue: 0.7, alpha: 1)
         ])
-        let values = ImageAdjustmentValues(shadowRed: 0.3, midtoneGreen: 0.2, highlightBlue: 0.25)
-        let result = try XCTUnwrap(ImageAdjustmentProcessor.adjustedBitmap(from: source, values: values))
-        XCTAssertGreaterThan(try color(result, 0).redComponent, try color(source, 0).redComponent)
-        XCTAssertGreaterThan(try color(result, 1).greenComponent, try color(source, 1).greenComponent)
-        XCTAssertGreaterThan(try color(result, 2).blueComponent, try color(source, 2).blueComponent)
-        for x in 0..<3 {
-            XCTAssertEqual(try color(result, x).alphaComponent, try color(source, x).alphaComponent, accuracy: 0.01)
-        }
-    }
-
-    func testColorBalanceRejectsOutOfRangeOrNonFiniteChannelValues() throws {
-        let source = try bitmap([.gray])
-        XCTAssertNil(ImageAdjustmentProcessor.adjustedBitmap(from: source,
-            values: ImageAdjustmentValues(shadowRed: 1.1)))
-        XCTAssertNil(ImageAdjustmentProcessor.adjustedBitmap(from: source,
-            values: ImageAdjustmentValues(highlightBlue: .nan)))
+        let initial = LevelsAdjustmentValues(inputBlack: 0.05, inputWhite: 0.95, gamma: 1.7,
+                                             outputBlack: 0.1, outputWhite: 0.9)
+        let automatic = try XCTUnwrap(ImageAdjustmentProcessor.autoLevels(for: source, preserving: initial))
+        XCTAssertEqual(automatic.inputBlack, 0.1, accuracy: 0.02)
+        XCTAssertEqual(automatic.inputWhite, 0.9, accuracy: 0.02)
+        XCTAssertEqual(automatic.gamma, 1.7, accuracy: 0.001)
+        XCTAssertEqual(automatic.outputBlack, 0.1, accuracy: 0.001)
+        XCTAssertEqual(automatic.outputWhite, 0.9, accuracy: 0.001)
     }
 
     func testLevelsApplyIsUndoableAndAffectsOnlyActiveLayer() throws {
@@ -101,13 +106,4 @@ final class LevelsAndColorBalanceTests: XCTestCase {
         XCTAssertNotEqual(try color(upper.bitmap, 0).redComponent, upperBefore)
     }
 
-    func testColorBalanceApplyIsUndoable() throws {
-        let editable = try XCTUnwrap(EditableImage(document: ImageDocument.blank(width: 1, height: 1)!))
-        let original = try XCTUnwrap(editable.bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
-        XCTAssertTrue(editable.applyAdjustments(ImageAdjustmentValues(shadowRed: 0.2), title: "Color Balance"))
-        XCTAssertEqual(editable.historyEntries.last?.title, "Color Balance")
-        XCTAssertTrue(editable.undoPixelMove())
-        XCTAssertEqual(try color(editable.bitmap, 0).redComponent, original.redComponent, accuracy: 0.01)
-        XCTAssertTrue(editable.redoPixelMove())
-    }
 }
